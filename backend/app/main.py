@@ -834,11 +834,11 @@ async def upload_questionnaire(
             cur.execute(
                 """
                 INSERT INTO document_versions (
-                    id, org_id, document_id, version_number, file_path, file_hash, status, change_type
+                    id, org_id, document_id, version_number, file_path, file_hash, file_bytes, status, change_type
                 )
-                VALUES (%s, %s, %s, 1, %s, %s, 'active', 'OBSERVED')
+                VALUES (%s, %s, %s, 1, %s, %s, %s, 'active', 'OBSERVED')
                 """,
-                (version_id, ctx.org_id, doc_id, str(dest_path), file_hash),
+                (version_id, ctx.org_id, doc_id, str(dest_path), file_hash, content),
             )
             cur.execute(
                 "UPDATE documents SET current_version_id = %s WHERE id = %s AND org_id = %s",
@@ -1856,7 +1856,7 @@ def export_questionnaire_excel(
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT d.filename, dv.file_path
+                SELECT d.filename, dv.file_path, dv.file_bytes
                 FROM documents d
                 JOIN document_versions dv ON dv.id = d.current_version_id
                 WHERE d.id = %s AND d.org_id = %s AND d.doc_kind = 'questionnaire'
@@ -1869,6 +1869,15 @@ def export_questionnaire_excel(
             original_path = Path(doc["file_path"])
             if original_path.suffix.lower() != ".xlsx":
                 raise HTTPException(status_code=400, detail="Only .xlsx questionnaires support Excel export.")
+            if not original_path.exists():
+                if doc.get("file_bytes"):
+                    original_path.parent.mkdir(parents=True, exist_ok=True)
+                    original_path.write_bytes(bytes(doc["file_bytes"]))
+                else:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Original workbook file missing from ephemeral storage; re-upload questionnaire to export.",
+                    )
 
             cur.execute(
                 """

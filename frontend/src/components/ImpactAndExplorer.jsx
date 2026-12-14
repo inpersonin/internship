@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { apiRequest } from '../api.js';
 import { badgeClass } from './WorkspacePanel.jsx';
 
@@ -89,6 +89,14 @@ export function ChangeImpactPanel({ session, documents, selectedQId, onRefreshAl
   const [targetDocId, setTargetDocId] = useState(documents[0]?.id || '');
   const [verFile, setVerFile] = useState(null);
   const [reuploadResult, setReuploadResult] = useState(null);
+
+  useEffect(() => {
+    if (documents.length === 0) {
+      setTargetDocId('');
+    } else if (!targetDocId || !documents.some((d) => d.id === targetDocId)) {
+      setTargetDocId(documents[0].id);
+    }
+  }, [documents]);
 
   async function handleSimulate(e) {
     e.preventDefault();

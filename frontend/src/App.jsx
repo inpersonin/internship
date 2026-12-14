@@ -75,7 +75,9 @@ export default function App() {
       setCommitments(comm);
       setTasks(tks);
       setAuditLogs(logs);
-      if (!selectedQId && qs.length > 0) {
+      if (qs.length === 0) {
+        setSelectedQId('');
+      } else if (!qs.some((q) => q.id === selectedQId)) {
         setSelectedQId(qs[0].id);
       }
     } catch (err) {
@@ -161,9 +163,9 @@ export default function App() {
     if (!selectedQId) return;
     setRunning(true);
     setError('');
-    setNotice('Running verification pipeline in batches of 10 questions...');
+    setNotice('Running verification pipeline in batches of 5 questions...');
     try {
-      const batchSize = 10;
+      const batchSize = 5;
       let offset = 0;
       let totalProcessed = 0;
       let totalDrafted = 0;

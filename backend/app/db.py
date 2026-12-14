@@ -120,6 +120,20 @@ def init_schema() -> None:
             )
             row = cur.fetchone()
             if row and row["cnt"] == 10:
+                cur.execute(
+                    """
+                    SELECT 1
+                    FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'document_versions'
+                      AND column_name = 'file_bytes'
+                    """
+                )
+                if cur.fetchone():
+                    return
+                cur.execute(
+                    "ALTER TABLE document_versions ADD COLUMN IF NOT EXISTS file_bytes BYTEA NULL"
+                )
                 return
             sql = SCHEMA_PATH.read_text(encoding="utf-8")
             cur.execute(sql)

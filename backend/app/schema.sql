@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS document_versions (
     version_number INT NOT NULL,
     file_path TEXT NOT NULL,
     file_hash TEXT NOT NULL,
+    file_bytes BYTEA NULL,
     status TEXT NOT NULL DEFAULT 'processing'
         CHECK (status IN ('processing', 'active', 'superseded', 'failed')),
     effective_date DATE NULL,
