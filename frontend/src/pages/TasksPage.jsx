@@ -119,7 +119,7 @@ export function TasksPage({ navigate, pushToast }) {
             key={s}
             type="button"
             onClick={() => setStatusFilter(s)}
-            className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer min-h-[36px] ${
+            className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer min-h-[44px] sm:min-h-[34px] ${
               statusFilter === s
                 ? 'bg-blue-600 text-white'
                 : 'bg-slate-900 border border-slate-800 text-slate-300'
@@ -173,7 +173,7 @@ export function TasksPage({ navigate, pushToast }) {
 
       {/* Desktop table */}
       {tasks.length > 0 && (
-        <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
               <tr>

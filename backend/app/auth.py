@@ -22,6 +22,18 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 
+# Pre-computed dummy scrypt hash used to equalize login timing when email is unknown.
+_DUMMY_SCRYPT_SALT = b"proofguard_dummy"
+_DUMMY_SCRYPT_HASH = hashlib.scrypt(
+    b"dummy-timing-equalizer-password",
+    salt=_DUMMY_SCRYPT_SALT,
+    n=SCRYPT_N,
+    r=SCRYPT_R,
+    p=SCRYPT_P,
+    dklen=SCRYPT_DKLEN,
+).hex()
+_DUMMY_STORED_HASH = f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${_DUMMY_SCRYPT_SALT.hex()}${_DUMMY_SCRYPT_HASH}"
+
 # In-memory failed login tracker: (ip, email_lower) -> list[monotonic_timestamp]
 _FAILED_LOGINS: dict[tuple[str, str], list[float]] = defaultdict(list)
 _RATE_LOCK = threading.Lock()
@@ -72,6 +84,27 @@ def verify_password(password: str, stored_hash: str) -> bool:
         return False
 
 
+def run_dummy_scrypt(password: str) -> None:
+    """Perform constant-cost dummy scrypt verification when an account email is missing."""
+    verify_password(password or "dummy-password", _DUMMY_STORED_HASH)
+
+
+def get_client_ip(request) -> str:
+    """Extract client IP using X-Forwarded-For (first hop) behind reverse proxies, else peer IP."""
+    if request is None:
+        return "unknown"
+    xff = ""
+    if hasattr(request, "headers") and request.headers is not None:
+        xff = request.headers.get("x-forwarded-for") or request.headers.get("X-Forwarded-For") or ""
+    if xff.strip():
+        first = xff.split(",", 1)[0].strip()
+        if first:
+            return first[:64]
+    if getattr(request, "client", None) and getattr(request.client, "host", None):
+        return str(request.client.host)[:64]
+    return "unknown"
+
+
 def _b64url_encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -102,9 +135,10 @@ def create_access_token(
         "iat": now,
         "exp": now + ttl,
     }
+    secret = settings.validate_auth_secret()
     body = _b64url_encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
     sig = hmac.new(
-        settings.AUTH_SECRET.encode("utf-8"),
+        secret.encode("utf-8"),
         body.encode("ascii"),
         hashlib.sha256,
     ).digest()
@@ -116,9 +150,10 @@ def verify_access_token(token: str) -> Optional[dict]:
     if not token or "." not in token:
         return None
     try:
+        secret = settings.validate_auth_secret()
         body, sig_b64 = token.split(".", 1)
         expected_sig = hmac.new(
-            settings.AUTH_SECRET.encode("utf-8"),
+            secret.encode("utf-8"),
             body.encode("ascii"),
             hashlib.sha256,
         ).digest()
@@ -192,8 +227,23 @@ def invalidate_user_cache(user_id: Optional[str] = None) -> None:
 
 
 def seed_default_users(get_conn_fn) -> None:
-    """Seed one admin and one reviewer for org 'clouddesk' from env vars (never hardcoded)."""
-    seeds = []
+    """Seed clouddesk accounts from env vars plus clearly labeled synthetic demo-org accounts."""
+    seeds = [
+        (
+            "demo",
+            settings.DEMO_ADMIN_EMAIL.strip().lower(),
+            "Demo Admin (Judge)",
+            "admin",
+            settings.DEMO_ADMIN_PASSWORD,
+        ),
+        (
+            "demo",
+            settings.DEMO_REVIEWER_EMAIL.strip().lower(),
+            "Demo Reviewer (Judge)",
+            "reviewer",
+            settings.DEMO_REVIEWER_PASSWORD,
+        ),
+    ]
     if settings.SEED_ADMIN_PASSWORD:
         seeds.append(
             (

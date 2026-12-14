@@ -18,13 +18,20 @@ from typing import Callable, Optional
 import uuid
 
 from fastapi import HTTPException
+import psycopg
 
 from app.change_impact import diff_document_passages
 from app.config import settings
 from app.consistency import check_cross_answer_consistency
 from app.db import get_conn
 from app.drafter import draft_answer_for_question
-from app.embeddings import embed_texts, get_cached_org_passages, invalidate_org_cache
+from app.embeddings import (
+    cosine_top_k,
+    embed_query,
+    embed_texts,
+    get_cached_org_passages,
+    invalidate_org_cache,
+)
 from app.parsers import parse_knowledge_document
 from app.pipeline import (
     load_active_org_passages,
@@ -117,6 +124,13 @@ def mark_orphaned_jobs_failed() -> None:
                 WHERE status = 'processing'
                 """
             )
+            cur.execute(
+                """
+                UPDATE answers
+                SET answer_status = 'NEEDS_REVIEW', updated_at = NOW()
+                WHERE answer_status = 'VERIFYING'
+                """
+            )
 
 
 def _is_cancelled(job_id: str) -> bool:
@@ -142,120 +156,126 @@ def enqueue_questionnaire_job(
     question_runner_hook: Optional[Callable[[dict], None]] = None,
 ) -> dict:
     """Queue a background questionnaire verification job and return immediately (202)."""
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id::text AS id
-                FROM jobs
-                WHERE org_id = %s AND kind = 'run_questionnaire' AND status IN ('queued', 'running')
-                LIMIT 1
-                """,
-                (org_id,),
-            )
-            active = cur.fetchone()
-            if active:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Another verification job ({active['id']}) is already running for this workspace.",
-                )
-
-            cur.execute(
-                """
-                SELECT id::text AS id, question_index, question_text
-                FROM answers
-                WHERE org_id = %s AND questionnaire_doc_id = %s
-                ORDER BY question_index ASC
-                """,
-                (org_id, doc_id),
-            )
-            all_rows = cur.fetchall()
-            if not all_rows:
-                raise HTTPException(status_code=404, detail="Questionnaire has no questions.")
-            if limit:
-                all_rows = all_rows[:limit]
-
-            already_done_ids: set[str] = set()
-            base_counts = {"drafted": 0, "insufficient_evidence": 0, "high_or_critical_risk": 0}
-            target_rows = all_rows
-            job_id = str(uuid.uuid4())
-
-            if resume_job_id:
-                cur.execute(
-                    "SELECT * FROM jobs WHERE id = %s AND org_id = %s AND kind = 'run_questionnaire'",
-                    (resume_job_id, org_id),
-                )
-                prev = cur.fetchone()
-                if not prev:
-                    raise HTTPException(status_code=404, detail="Job not found.")
-                already_done_ids = set(prev.get("processed_ids") or [])
-                target_rows = [r for r in all_rows if r["id"] not in already_done_ids]
-                job_id = resume_job_id
+    try:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
                 cur.execute(
                     """
-                    UPDATE jobs
-                    SET status = 'queued', error = NULL, finished_at = NULL,
-                        total = %s, done = %s, failed = 0, failed_ids = '[]'::jsonb,
-                        current_label = 'Resuming...', updated_at = NOW()
-                    WHERE id = %s AND org_id = %s
-                    RETURNING id::text AS id, org_id, kind, target_id::text AS target_id,
-                              status, total, done, failed, current_label, counts, error,
-                              detail_mode, started_at, finished_at
+                    SELECT id::text AS id
+                    FROM jobs
+                    WHERE org_id = %s AND kind = 'run_questionnaire' AND status IN ('queued', 'running')
+                    LIMIT 1
                     """,
-                    (len(all_rows), len(already_done_ids), job_id, org_id),
+                    (org_id,),
                 )
-                job_row = cur.fetchone()
-            elif retry_failed_job_id:
-                cur.execute(
-                    "SELECT * FROM jobs WHERE id = %s AND org_id = %s AND kind = 'run_questionnaire'",
-                    (retry_failed_job_id, org_id),
-                )
-                prev = cur.fetchone()
-                if not prev:
-                    raise HTTPException(status_code=404, detail="Job not found.")
-                failed_set = set(prev.get("failed_ids") or [])
-                if not failed_set:
-                    raise HTTPException(status_code=400, detail="No failed questions to retry.")
-                already_done_ids = set(prev.get("processed_ids") or [])
-                target_rows = [r for r in all_rows if r["id"] in failed_set]
-                job_id = retry_failed_job_id
-                cur.execute(
-                    """
-                    UPDATE jobs
-                    SET status = 'queued', error = NULL, finished_at = NULL,
-                        total = %s, done = %s, failed = 0, failed_ids = '[]'::jsonb,
-                        current_label = 'Retrying failed questions...', updated_at = NOW()
-                    WHERE id = %s AND org_id = %s
-                    RETURNING id::text AS id, org_id, kind, target_id::text AS target_id,
-                              status, total, done, failed, current_label, counts, error,
-                              detail_mode, started_at, finished_at
-                    """,
-                    (len(already_done_ids) + len(target_rows), len(already_done_ids), job_id, org_id),
-                )
-                job_row = cur.fetchone()
-            else:
-                cur.execute(
-                    """
-                    INSERT INTO jobs (
-                        id, org_id, kind, target_id, status, total, done, failed,
-                        current_label, counts, detail_mode, created_by
+                active = cur.fetchone()
+                if active:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Another verification job ({active['id']}) is already running for this workspace.",
                     )
-                    VALUES (%s, %s, 'run_questionnaire', %s, 'queued', %s, 0, 0, 'Queued...', %s::jsonb, %s, %s)
-                    RETURNING id::text AS id, org_id, kind, target_id::text AS target_id,
-                              status, total, done, failed, current_label, counts, error,
-                              detail_mode, started_at, finished_at
+
+                cur.execute(
+                    """
+                    SELECT id::text AS id, question_index, question_text
+                    FROM answers
+                    WHERE org_id = %s AND questionnaire_doc_id = %s
+                    ORDER BY question_index ASC
                     """,
-                    (
-                        job_id,
-                        org_id,
-                        doc_id,
-                        len(target_rows),
-                        json.dumps(base_counts),
-                        detail_mode,
-                        actor_name,
-                    ),
+                    (org_id, doc_id),
                 )
-                job_row = cur.fetchone()
+                all_rows = cur.fetchall()
+                if not all_rows:
+                    raise HTTPException(status_code=404, detail="Questionnaire has no questions.")
+                if limit:
+                    all_rows = all_rows[:limit]
+
+                already_done_ids: set[str] = set()
+                base_counts = {"drafted": 0, "insufficient_evidence": 0, "high_or_critical_risk": 0}
+                target_rows = all_rows
+                job_id = str(uuid.uuid4())
+
+                if resume_job_id:
+                    cur.execute(
+                        "SELECT * FROM jobs WHERE id = %s AND org_id = %s AND kind = 'run_questionnaire'",
+                        (resume_job_id, org_id),
+                    )
+                    prev = cur.fetchone()
+                    if not prev:
+                        raise HTTPException(status_code=404, detail="Job not found.")
+                    already_done_ids = set(prev.get("processed_ids") or [])
+                    target_rows = [r for r in all_rows if r["id"] not in already_done_ids]
+                    job_id = resume_job_id
+                    cur.execute(
+                        """
+                        UPDATE jobs
+                        SET status = 'queued', error = NULL, finished_at = NULL,
+                            total = %s, done = %s, failed = 0, failed_ids = '[]'::jsonb,
+                            current_label = 'Resuming...', updated_at = NOW()
+                        WHERE id = %s AND org_id = %s
+                        RETURNING id::text AS id, org_id, kind, target_id::text AS target_id,
+                                  status, total, done, failed, current_label, counts, error,
+                                  detail_mode, started_at, finished_at
+                        """,
+                        (len(all_rows), len(already_done_ids), job_id, org_id),
+                    )
+                    job_row = cur.fetchone()
+                elif retry_failed_job_id:
+                    cur.execute(
+                        "SELECT * FROM jobs WHERE id = %s AND org_id = %s AND kind = 'run_questionnaire'",
+                        (retry_failed_job_id, org_id),
+                    )
+                    prev = cur.fetchone()
+                    if not prev:
+                        raise HTTPException(status_code=404, detail="Job not found.")
+                    failed_set = set(prev.get("failed_ids") or [])
+                    if not failed_set:
+                        raise HTTPException(status_code=400, detail="No failed questions to retry.")
+                    already_done_ids = set(prev.get("processed_ids") or [])
+                    target_rows = [r for r in all_rows if r["id"] in failed_set]
+                    job_id = retry_failed_job_id
+                    cur.execute(
+                        """
+                        UPDATE jobs
+                        SET status = 'queued', error = NULL, finished_at = NULL,
+                            total = %s, done = %s, failed = 0, failed_ids = '[]'::jsonb,
+                            current_label = 'Retrying failed questions...', updated_at = NOW()
+                        WHERE id = %s AND org_id = %s
+                        RETURNING id::text AS id, org_id, kind, target_id::text AS target_id,
+                                  status, total, done, failed, current_label, counts, error,
+                                  detail_mode, started_at, finished_at
+                        """,
+                        (len(already_done_ids) + len(target_rows), len(already_done_ids), job_id, org_id),
+                    )
+                    job_row = cur.fetchone()
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO jobs (
+                            id, org_id, kind, target_id, status, total, done, failed,
+                            current_label, counts, detail_mode, created_by
+                        )
+                        VALUES (%s, %s, 'run_questionnaire', %s, 'queued', %s, 0, 0, 'Queued...', %s::jsonb, %s, %s)
+                        RETURNING id::text AS id, org_id, kind, target_id::text AS target_id,
+                                  status, total, done, failed, current_label, counts, error,
+                                  detail_mode, started_at, finished_at
+                        """,
+                        (
+                            job_id,
+                            org_id,
+                            doc_id,
+                            len(target_rows),
+                            json.dumps(base_counts),
+                            detail_mode,
+                            actor_name,
+                        ),
+                    )
+                    job_row = cur.fetchone()
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(
+            status_code=409,
+            detail="Another verification job is already running for this workspace.",
+        )
 
     _get_cancel_event(job_id).clear()
 
@@ -688,5 +708,120 @@ def enqueue_document_job(
                     )
 
     t = threading.Thread(target=_run_doc_worker, name=f"doc-{job_id[:8]}", daemon=True)
+    t.start()
+    return job_row
+
+
+def enqueue_verify_answer_job(
+    *,
+    org_id: str,
+    answer_id: str,
+    question_text: str,
+    edited_text: str,
+    top_similarity: float,
+    detail_mode: str,
+    model_info: dict,
+    actor_name: str,
+    actor_role: str,
+    verify_hook: Optional[Callable[[], None]] = None,
+) -> dict:
+    """Persist an answer edit immediately in caller transaction; run verification async."""
+    job_id = str(uuid.uuid4())
+    label = f"Verifying: {question_text[:60]}"
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO jobs (
+                    id, org_id, kind, target_id, status, total, done, failed,
+                    current_label, detail_mode, created_by
+                )
+                VALUES (%s, %s, 'verify_answer', %s, 'queued', 1, 0, 0, %s, %s, %s)
+                RETURNING id::text AS id, org_id, kind, target_id::text AS target_id,
+                          status, total, done, failed, current_label, counts, error,
+                          detail_mode, started_at, finished_at
+                """,
+                (job_id, org_id, answer_id, label, detail_mode, actor_name),
+            )
+            job_row = cur.fetchone()
+
+    def _verify_worker() -> None:
+        try:
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE jobs SET status = 'running', updated_at = NOW() WHERE id = %s",
+                        (job_id,),
+                    )
+
+            if verify_hook is not None:
+                verify_hook()
+
+            active_passages = get_cached_org_passages(org_id, load_active_org_passages)
+            retrieved = cosine_top_k(
+                embed_query(question_text), active_passages, top_k=4, min_score=0.0
+            )
+            llm = make_llm_client()
+
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    ver_res = run_verification_and_persist(
+                        cur=cur,
+                        org_id=org_id,
+                        answer_id=answer_id,
+                        question_text=question_text,
+                        text_to_verify=edited_text,
+                        base_status="DRAFTED",
+                        top_similarity=top_similarity,
+                        retrieved_passages=retrieved,
+                        active_passages=active_passages,
+                        llm=llm,
+                        actor_name=actor_name,
+                        actor_role=actor_role,
+                        detail_mode=detail_mode,
+                        model_info=model_info,
+                        is_human_edit=True,
+                    )
+                    cur.execute(
+                        """
+                        UPDATE jobs
+                        SET status = 'done', done = 1, current_label = %s,
+                            counts = %s::jsonb, finished_at = NOW(), updated_at = NOW()
+                        WHERE id = %s
+                        """,
+                        (
+                            ver_res["status"],
+                            json.dumps(
+                                {
+                                    "answer_status": ver_res["status"],
+                                    "risk_level": ver_res["risk"]["risk_level"],
+                                }
+                            ),
+                            job_id,
+                        ),
+                    )
+        except Exception as exc:
+            err_msg = str(exc)[:400]
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE answers
+                        SET answer_status = 'NEEDS_REVIEW', updated_at = NOW()
+                        WHERE id = %s AND org_id = %s AND answer_status = 'VERIFYING'
+                        """,
+                        (answer_id, org_id),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE jobs
+                        SET status = 'failed', failed = 1, error = %s,
+                            finished_at = NOW(), updated_at = NOW()
+                        WHERE id = %s
+                        """,
+                        (err_msg, job_id),
+                    )
+
+    t = threading.Thread(target=_verify_worker, name=f"ver-{job_id[:8]}", daemon=True)
     t.start()
     return job_row

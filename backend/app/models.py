@@ -29,6 +29,7 @@ class CreateUserRequest(BaseModel):
 class UpdateUserRequest(BaseModel):
     is_active: Optional[bool] = None
     name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    role: Optional[str] = Field(default=None, pattern="^(admin|reviewer)$")
 
 
 class DocumentMetadataUpdate(BaseModel):

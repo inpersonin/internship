@@ -22,7 +22,7 @@ export function Button({
 }) {
   const sizeCls =
     size === 'sm'
-      ? 'px-3 py-1.5 text-xs min-h-[40px] sm:min-h-[32px]'
+      ? 'px-3 py-1.5 text-xs min-h-[44px] sm:min-h-[34px]'
       : 'px-4 py-2 text-sm min-h-[44px] sm:min-h-[38px]';
   return (
     <button
@@ -64,6 +64,7 @@ const STATUS_MAP = {
   IN_PROGRESS: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'In Progress' },
   OPEN: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'Open' },
   PROCESSING: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'Processing' },
+  VERIFYING: { cls: 'bg-blue-950/90 text-blue-200 border-blue-600/80', label: 'Verifying...' },
   QUEUED: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'Queued' },
   RUNNING: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'Running' },
 

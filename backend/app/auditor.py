@@ -156,9 +156,10 @@ def audit_answer(
     org_id: str = "clouddesk",
     cache_getter=None,
     cache_setter=None,
+    backend_override: Optional[str] = None,
 ) -> dict:
     """Run independent second-pass adversarial audit using a separate model/prompt."""
-    backend = settings.AUDITOR_BACKEND.strip().lower()
+    backend = (backend_override or settings.AUDITOR_BACKEND).strip().lower()
     base_result = _deterministic_adversarial_audit(
         question_text, draft_text, claims, commitment_flags, retrieved_passages
     )

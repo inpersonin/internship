@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import threading
+import time
 from typing import Optional
 
 import numpy as np
@@ -16,7 +17,8 @@ from app.config import settings
 _MODEL_SINGLETON = None
 _MODEL_LOCK = threading.Lock()
 _EMBEDDING_STATUS = "idle"
-_ORG_INDEX_CACHE: dict[str, list[dict]] = {}
+_ORG_INDEX_CACHE: dict[str, tuple[list[dict], float]] = {}
+_ORG_CACHE_TTL_SECONDS = 30.0
 
 # Used only in offline unit tests (EMBEDDING_BACKEND=hash_test) so pytest needs no model weights.
 HASH_DIM = 384
@@ -153,8 +155,12 @@ def invalidate_org_cache(org_id: str) -> None:
     _ORG_INDEX_CACHE.pop(org_id, None)
 
 
-def get_cached_org_passages(org_id: str, loader_fn) -> list[dict]:
-    """Return in-memory active passages + embeddings for org_id, loading from Postgres once."""
-    if org_id not in _ORG_INDEX_CACHE:
-        _ORG_INDEX_CACHE[org_id] = loader_fn(org_id)
-    return _ORG_INDEX_CACHE[org_id]
+def get_cached_org_passages(org_id: str, loader_fn, force_refresh: bool = False) -> list[dict]:
+    """Return in-memory active passages + embeddings for org_id with a short TTL."""
+    now = time.monotonic()
+    entry = _ORG_INDEX_CACHE.get(org_id)
+    if force_refresh or entry is None or (now - entry[1]) > _ORG_CACHE_TTL_SECONDS:
+        passages = loader_fn(org_id)
+        _ORG_INDEX_CACHE[org_id] = (passages, now)
+        return passages
+    return entry[0]

@@ -122,33 +122,81 @@ def init_schema() -> None:
             if row and row["cnt"] == 12:
                 cur.execute(
                     """
-                    SELECT COUNT(*) AS col_cnt
-                    FROM information_schema.columns
-                    WHERE table_schema = 'public'
-                      AND (
-                        (table_name = 'document_versions' AND column_name = 'file_bytes')
-                        OR (table_name = 'documents' AND column_name = 'status')
-                      )
+                    SELECT
+                        (SELECT COUNT(*) FROM information_schema.columns
+                         WHERE table_schema = 'public'
+                           AND ((table_name = 'document_versions' AND column_name = 'file_bytes')
+                                OR (table_name = 'documents' AND column_name = 'status'))) AS col_cnt,
+                        (SELECT COUNT(*) FROM pg_indexes
+                         WHERE schemaname = 'public' AND indexname = 'uq_jobs_active_run_per_org') AS idx_cnt,
+                        (SELECT COUNT(*) FROM pg_constraint
+                         WHERE conname = 'answers_answer_status_check'
+                           AND pg_get_constraintdef(oid) LIKE '%%VERIFYING%%') AS ans_chk_cnt,
+                        (SELECT COUNT(*) FROM pg_constraint
+                         WHERE conname = 'jobs_kind_check'
+                           AND pg_get_constraintdef(oid) LIKE '%%verify_answer%%') AS job_chk_cnt
                     """
                 )
-                col_row = cur.fetchone()
-                if col_row and col_row["col_cnt"] == 2:
+                chk = cur.fetchone()
+                if (
+                    chk
+                    and chk["col_cnt"] == 2
+                    and chk["idx_cnt"] == 1
+                    and chk["ans_chk_cnt"] == 1
+                    and chk["job_chk_cnt"] == 1
+                ):
                     return
-                cur.execute(
-                    "ALTER TABLE document_versions ADD COLUMN IF NOT EXISTS file_bytes BYTEA NULL"
-                )
-                cur.execute(
-                    "ALTER TABLE documents ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'"
-                )
+                _apply_incremental_migrations(cur)
                 return
             sql = SCHEMA_PATH.read_text(encoding="utf-8")
             cur.execute(sql)
-            cur.execute(
-                "ALTER TABLE document_versions ADD COLUMN IF NOT EXISTS file_bytes BYTEA NULL"
-            )
-            cur.execute(
-                "ALTER TABLE documents ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'"
-            )
+            _apply_incremental_migrations(cur)
+
+
+def _apply_incremental_migrations(cur) -> None:
+    """Apply idempotent column/constraint/index upgrades on existing DBs."""
+    cur.execute(
+        "ALTER TABLE document_versions ADD COLUMN IF NOT EXISTS file_bytes BYTEA NULL"
+    )
+    cur.execute(
+        "ALTER TABLE documents ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'"
+    )
+    cur.execute("ALTER TABLE answers DROP CONSTRAINT IF EXISTS answers_answer_status_check")
+    cur.execute(
+        """
+        ALTER TABLE answers ADD CONSTRAINT answers_answer_status_check
+        CHECK (answer_status IN (
+            'PENDING', 'DRAFTED', 'VERIFYING', 'INSUFFICIENT_EVIDENCE',
+            'NEEDS_REVIEW', 'APPROVED', 'REJECTED'
+        ))
+        """
+    )
+    cur.execute("ALTER TABLE jobs DROP CONSTRAINT IF EXISTS jobs_kind_check")
+    cur.execute(
+        """
+        ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check
+        CHECK (kind IN ('run_questionnaire', 'process_document', 'verify_answer'))
+        """
+    )
+    # Fail out any stale duplicate active runs before installing unique partial index
+    cur.execute(
+        """
+        WITH ranked AS (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY org_id ORDER BY started_at DESC) AS rn
+            FROM jobs
+            WHERE kind = 'run_questionnaire' AND status IN ('queued', 'running')
+        )
+        UPDATE jobs SET status = 'failed', finished_at = NOW(), error = 'Superseded by uniqueness migration'
+        WHERE id IN (SELECT id FROM ranked WHERE rn > 1)
+        """
+    )
+    cur.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_jobs_active_run_per_org
+        ON jobs (org_id)
+        WHERE kind = 'run_questionnaire' AND status IN ('queued', 'running')
+        """
+    )
 
 
 def check_db_health() -> tuple[bool, str]:

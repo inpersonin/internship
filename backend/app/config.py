@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-import secrets
+import sys
 
 
 def _load_env_files() -> None:
@@ -81,15 +81,38 @@ class Settings:
 
     PROMPT_VERSION: str = os.getenv("PROMPT_VERSION", "v1")
 
-    AUTH_SECRET: str = os.getenv("AUTH_SECRET") or secrets.token_hex(32)
+    AUTH_SECRET: str = os.getenv("AUTH_SECRET", "")
     TOKEN_TTL_SECONDS: int = int(os.getenv("TOKEN_TTL_SECONDS", str(12 * 3600)))
     SEED_ADMIN_EMAIL: str = os.getenv("SEED_ADMIN_EMAIL", "admin@clouddesk.io")
     SEED_ADMIN_PASSWORD: str = os.getenv("SEED_ADMIN_PASSWORD", "")
     SEED_REVIEWER_EMAIL: str = os.getenv("SEED_REVIEWER_EMAIL", "reviewer@clouddesk.io")
     SEED_REVIEWER_PASSWORD: str = os.getenv("SEED_REVIEWER_PASSWORD", "")
+    DEMO_ADMIN_EMAIL: str = os.getenv("DEMO_ADMIN_EMAIL", "demo-admin@proofguard.demo")
+    DEMO_ADMIN_PASSWORD: str = os.getenv("DEMO_ADMIN_PASSWORD", "DemoAdmin!2026")
+    DEMO_REVIEWER_EMAIL: str = os.getenv("DEMO_REVIEWER_EMAIL", "demo-reviewer@proofguard.demo")
+    DEMO_REVIEWER_PASSWORD: str = os.getenv("DEMO_REVIEWER_PASSWORD", "DemoReviewer!2026")
 
     ALLOWED_KB_EXTENSIONS: set[str] = {".pdf", ".docx", ".txt", ".csv"}
     ALLOWED_QUESTIONNAIRE_EXTENSIONS: set[str] = {".xlsx", ".csv"}
+
+    @staticmethod
+    def is_test_mode() -> bool:
+        return (
+            "pytest" in sys.modules
+            or os.getenv("PROOFGUARD_TEST_MODE", "").strip().lower() in ("1", "true", "yes")
+        )
+
+    def validate_auth_secret(self, override_secret: str | None = None) -> str:
+        """Enforce >=32 char AUTH_SECRET in non-test mode instead of random per-process fallback."""
+        secret = self.AUTH_SECRET if override_secret is None else override_secret
+        if self.is_test_mode():
+            return secret or "pytest-deterministic-auth-secret-key-2026"
+        if not secret or len(secret.strip()) < 32:
+            raise RuntimeError(
+                "AUTH_SECRET is missing or shorter than 32 characters. "
+                "Set a strong random AUTH_SECRET (e.g. 64 hex chars) before starting the server."
+            )
+        return secret
 
     def model_disclosure(self) -> dict:
         """Transparently disclose active models and external data handling."""

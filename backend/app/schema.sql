@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS answers (
     edited_text TEXT NULL,
     answer_status TEXT NOT NULL DEFAULT 'PENDING'
         CHECK (answer_status IN (
-            'PENDING', 'DRAFTED', 'INSUFFICIENT_EVIDENCE',
+            'PENDING', 'DRAFTED', 'VERIFYING', 'INSUFFICIENT_EVIDENCE',
             'NEEDS_REVIEW', 'APPROVED', 'REJECTED'
         )),
     validity_status TEXT NOT NULL DEFAULT 'CURRENT'
@@ -251,7 +251,7 @@ CREATE INDEX IF NOT EXISTS idx_users_org_role ON users (org_id, role, is_active)
 CREATE TABLE IF NOT EXISTS jobs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('run_questionnaire', 'process_document')),
+    kind TEXT NOT NULL CHECK (kind IN ('run_questionnaire', 'process_document', 'verify_answer')),
     target_id UUID NOT NULL,
     status TEXT NOT NULL DEFAULT 'queued'
         CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled')),
@@ -272,3 +272,6 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_org_status ON jobs (org_id, status, kind, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_jobs_active_run_per_org
+    ON jobs (org_id)
+    WHERE kind = 'run_questionnaire' AND status IN ('queued', 'running');

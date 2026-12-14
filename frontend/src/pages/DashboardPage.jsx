@@ -1,13 +1,35 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { useResource } from '../hooks/useResource.js';
-import { Button, ErrorPanel, Skeleton, StatusChip } from '../components/ui.jsx';
+import { clearResourceCache, useResource } from '../hooks/useResource.js';
+import { Button, ConfirmDialog, ErrorPanel, Skeleton, StatusChip } from '../components/ui.jsx';
 
-export default function DashboardPage({ user, navigate }) {
+export default function DashboardPage({ user, navigate, pushToast }) {
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const { data, loading, error, refresh } = useResource(
     `dashboard:${user?.org_id}`,
     (signal) => apiRequest('/api/dashboard', { signal })
   );
+
+  async function handleResetDemo() {
+    setResetting(true);
+    try {
+      const res = await apiRequest('/api/demo/reset', { method: 'POST' });
+      clearResourceCache();
+      setResetConfirmOpen(false);
+      await refresh();
+      if (pushToast) {
+        pushToast(
+          `Demo reset complete (${res.documents_loaded} KB docs, ${res.questions_loaded} questions restored).`,
+          'success'
+        );
+      }
+    } catch (err) {
+      if (pushToast) pushToast(err.message || 'Reset failed.', 'error');
+    } finally {
+      setResetting(false);
+    }
+  }
 
   if (loading && !data) return <Skeleton rows={5} />;
   if (error && !data) return <ErrorPanel message={error} onRetry={refresh} />;
@@ -88,6 +110,11 @@ export default function DashboardPage({ user, navigate }) {
           <Button variant="secondary" size="sm" onClick={refresh}>
             Refresh
           </Button>
+          {isAdmin && user?.org_id === 'demo' && (
+            <Button variant="warning" size="sm" onClick={() => setResetConfirmOpen(true)}>
+              Reset demo data
+            </Button>
+          )}
           <Button size="sm" onClick={() => navigate('/review')}>
             Open Review Queue
           </Button>
@@ -152,6 +179,17 @@ export default function DashboardPage({ user, navigate }) {
           {data.models.data_handling_note}
         </div>
       )}
+
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        title="Reset Synthetic Demo Data"
+        confirmLabel="Restore Seeded Demo"
+        variant="warning"
+        loading={resetting}
+        onCancel={() => setResetConfirmOpen(false)}
+        onConfirm={handleResetDemo}
+        body="This restores all 9 fictional CloudDesk policy documents, 60 questionnaire rows, pre-seeded baselines, and logs DEMO_DATA_RESET in the Audit Log. Any temporary edits in the demo org will be reset cleanly."
+      />
     </div>
   );
 }

@@ -70,6 +70,7 @@ def run_verification_and_persist(
     gap_task: Optional[dict] = None,
     is_human_edit: bool = False,
     reused_from_answer_id: Optional[str] = None,
+    auditor_backend_override: Optional[str] = None,
 ) -> dict:
     """Shared pipeline: claim verification -> commitment firewall -> independent auditor -> risk -> DB persist."""
     claims = (
@@ -92,6 +93,7 @@ def run_verification_and_persist(
         org_id=org_id,
         cache_getter=getter,
         cache_setter=setter,
+        backend_override=auditor_backend_override,
     )
     risk = compute_risk_assessment(
         answer_status=base_status,
@@ -140,26 +142,34 @@ def run_verification_and_persist(
         ev = c.get("evidence")
         if ev and ev.get("passage_id") and ev.get("document_version_id"):
             cur.execute(
-                """
-                INSERT INTO claim_evidence (
-                    org_id, claim_id, passage_id, document_version_id, relation_type,
-                    similarity_score, evidence_date, expiry_date, validity_period, evidence_valid_at_check
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    org_id,
-                    claim_id,
-                    ev["passage_id"],
-                    ev["document_version_id"],
-                    ev["relation_type"],
-                    ev["similarity_score"],
-                    ev["evidence_date"],
-                    ev["expiry_date"],
-                    ev["validity_period"],
-                    ev["evidence_valid_at_check"],
-                ),
+                "SELECT 1 FROM passages WHERE id = %s AND document_version_id = %s AND org_id = %s",
+                (ev["passage_id"], ev["document_version_id"], org_id),
             )
+            if cur.fetchone():
+                cur.execute(
+                    """
+                    INSERT INTO claim_evidence (
+                        org_id, claim_id, passage_id, document_version_id, relation_type,
+                        similarity_score, evidence_date, expiry_date, validity_period, evidence_valid_at_check
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        org_id,
+                        claim_id,
+                        ev["passage_id"],
+                        ev["document_version_id"],
+                        ev["relation_type"],
+                        ev["similarity_score"],
+                        ev["evidence_date"],
+                        ev["expiry_date"],
+                        ev["validity_period"],
+                        ev["evidence_valid_at_check"],
+                    ),
+                )
+            else:
+                from app.embeddings import invalidate_org_cache
+                invalidate_org_cache(org_id)
 
     if is_human_edit:
         cur.execute(

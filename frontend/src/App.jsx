@@ -76,7 +76,7 @@ export default function App() {
         return <UsersPage user={user} pushToast={pushToast} />;
       case 'dashboard':
       default:
-        return <DashboardPage user={user} navigate={navigate} />;
+        return <DashboardPage user={user} navigate={navigate} pushToast={pushToast} />;
     }
   }
 

@@ -175,7 +175,7 @@ export function UsersPage({ user: currentUser, pushToast }) {
 
       {/* Desktop table */}
       {users.length > 0 && (
-        <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
               <tr>

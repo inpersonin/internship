@@ -1,12 +1,30 @@
 import React, { useState } from 'react';
 import { Button, ErrorPanel } from '../components/ui.jsx';
 
+const DEMO_CREDENTIALS = {
+  admin: {
+    email: 'demo-admin@proofguard.demo',
+    password: 'DemoAdmin!2026',
+  },
+  reviewer: {
+    email: 'demo-reviewer@proofguard.demo',
+    password: 'DemoReviewer!2026',
+  },
+};
+
 export default function LoginPage({ onLogin, navigate }) {
   const [role, setRole] = useState('admin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  function fillDemo(targetRole) {
+    setRole(targetRole);
+    setEmail(DEMO_CREDENTIALS[targetRole].email);
+    setPassword(DEMO_CREDENTIALS[targetRole].password);
+    setError('');
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -106,6 +124,37 @@ export default function LoginPage({ onLogin, navigate }) {
             {role === 'admin' ? 'Sign in as Admin' : 'Sign in as Reviewer'}
           </Button>
         </form>
+
+        {/* Judge-friendly one-click synthetic demo access */}
+        <div className="pt-4 border-t border-slate-800 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-200">Judge / Demo Quick Access</span>
+            <span className="text-[11px] px-2 py-0.5 rounded bg-blue-950/80 border border-blue-800 text-blue-200">
+              Synthetic Data Only
+            </span>
+          </div>
+          <p className="text-xs text-slate-400">
+            Prefills isolated sandbox accounts with fictional CloudDesk policies and resettable 60-Q data.
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => fillDemo('admin')}
+              disabled={loading}
+            >
+              Use demo admin
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => fillDemo('reviewer')}
+              disabled={loading}
+            >
+              Use demo reviewer
+            </Button>
+          </div>
+        </div>
       </div>
     </div>
   );

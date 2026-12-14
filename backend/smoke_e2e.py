@@ -213,7 +213,10 @@ def main() -> int:
             headers=reviewer_h,
             body={"edited_text": "All customer production data is encrypted at rest using AES-256."},
         )
-        assert st == 200, f"Reviewer PATCH edit failed: {st} {ed_res}"
+        assert st in (200, 202), f"Reviewer PATCH edit failed: {st} {ed_res}"
+        if ed_res.get("job_id"):
+            ver_job = poll_job(base_url, reviewer_h, ed_res["job_id"])
+            assert ver_job["status"] == "done", f"Edit verification job failed: {ver_job}"
         st, app_res = http_json(
             f"{base_url}/api/answers/{ans_id}/review",
             method="POST",

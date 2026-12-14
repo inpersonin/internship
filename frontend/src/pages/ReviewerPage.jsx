@@ -42,6 +42,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const [evidenceModalOpen, setEvidenceModalOpen] = useState(false);
   const [evidenceDesc, setEvidenceDesc] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
+  const [verifyingMap, setVerifyingMap] = useState({}); // { [answerId]: { jobId, status, error, startedAt, text } }
 
   const editBoxRef = useRef(null);
 
@@ -140,6 +141,12 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   );
 
   const activeAns = detailData?.answer;
+  const activeVerify = activeAns ? verifyingMap[activeAns.id] : null;
+  const isVerifying = Boolean(
+    activeAns && (activeAns.answer_status === 'VERIFYING' || activeVerify?.status === 'verifying')
+  );
+  const activeVerifyErr = activeVerify?.status === 'failed' ? activeVerify.error : '';
+
   const originalText = (activeAns?.edited_text || activeAns?.draft_text || '').trim();
   const isDirty = Boolean(activeAns && editText.trim() !== originalText);
   const claims = detailData?.claims || [];
@@ -148,28 +155,123 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const isBlocked = Boolean(
     activeAns &&
       (['HIGH', 'CRITICAL'].includes(activeAns.risk_level) ||
-        activeAns.answer_status === 'INSUFFICIENT_EVIDENCE')
+        activeAns.answer_status === 'INSUFFICIENT_EVIDENCE' ||
+        activeAns.answer_status === 'VERIFYING')
   );
 
-  async function handleSaveEdit() {
-    if (!activeAns || !editText.trim()) return null;
+  // Poll any in-flight edit verification jobs in background without blocking navigation
+  const activePollEntries = Object.entries(verifyingMap).filter(([, v]) => v.status === 'verifying' && v.jobId);
+  const activePollKey = activePollEntries.map(([id, v]) => `${id}:${v.jobId}`).join('|');
+
+  useEffect(() => {
+    if (!activePollEntries.length) return;
+    let cancelled = false;
+
+    const tick = async () => {
+      if (document.hidden || cancelled) return;
+      await Promise.all(
+        activePollEntries.map(async ([ansId, info]) => {
+          if (Date.now() - info.startedAt > 60000) {
+            if (!cancelled) {
+              setVerifyingMap((prev) => ({
+                ...prev,
+                [ansId]: {
+                  ...info,
+                  status: 'failed',
+                  error: 'Verification timed out after 60s. Click Retry Verification.',
+                },
+              }));
+            }
+            return;
+          }
+          try {
+            const job = await apiRequest(`/api/jobs/${info.jobId}`);
+            if (cancelled) return;
+            if (job.status === 'done') {
+              const finalStatus = job.counts?.answer_status || 'NEEDS_REVIEW';
+              const finalRisk = job.counts?.risk_level;
+              setVerifyingMap((prev) => {
+                const next = { ...prev };
+                delete next[ansId];
+                return next;
+              });
+              setListData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      items: prev.items.map((it) =>
+                        it.id === ansId
+                          ? {
+                              ...it,
+                              answer_status: finalStatus,
+                              ...(finalRisk ? { risk_level: finalRisk } : {}),
+                              has_edit: true,
+                            }
+                          : it
+                      ),
+                    }
+                  : prev
+              );
+              if (ansId === selectedId) {
+                refreshDetail();
+              }
+              pushToast('Verification complete.', 'success');
+            } else if (job.status === 'failed') {
+              setVerifyingMap((prev) => ({
+                ...prev,
+                [ansId]: {
+                  ...info,
+                  status: 'failed',
+                  error: job.error || 'Verification failed.',
+                },
+              }));
+              setListData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      items: prev.items.map((it) =>
+                        it.id === ansId ? { ...it, answer_status: 'NEEDS_REVIEW' } : it
+                      ),
+                    }
+                  : prev
+              );
+              if (ansId === selectedId) {
+                refreshDetail();
+              }
+            }
+          } catch {
+            // transient network error; retry on next poll tick
+          }
+        })
+      );
+    };
+
+    const timer = setInterval(tick, 1200);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activePollKey, selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function handleSaveEdit(overrideText) {
+    const nextText = (typeof overrideText === 'string' ? overrideText : editText).trim();
+    if (!activeAns || !nextText) return null;
+    const ansId = activeAns.id;
     setBusyAction('edit');
     try {
-      const res = await apiRequest(`/api/answers/${activeAns.id}`, {
+      const res = await apiRequest(`/api/answers/${ansId}`, {
         method: 'PATCH',
-        body: { edited_text: editText.trim() },
+        body: { edited_text: nextText },
       });
       setListData((prev) =>
         prev
           ? {
               ...prev,
               items: prev.items.map((it) =>
-                it.id === activeAns.id
+                it.id === ansId
                   ? {
                       ...it,
-                      answer_status: res.answer_status,
-                      risk_level: res.risk.risk_level,
-                      auditor_verdict: res.auditor.verdict,
+                      answer_status: 'VERIFYING',
                       has_edit: true,
                     }
                   : it
@@ -177,8 +279,29 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
             }
           : prev
       );
-      await refreshDetail();
-      pushToast('Edit saved and re-verified across claims, firewall, and auditor.', 'success');
+      setDetailData((prev) =>
+        prev && prev.answer?.id === ansId
+          ? {
+              ...prev,
+              answer: {
+                ...prev.answer,
+                edited_text: nextText,
+                answer_status: 'VERIFYING',
+              },
+            }
+          : prev
+      );
+      setVerifyingMap((prev) => ({
+        ...prev,
+        [ansId]: {
+          jobId: res.job_id,
+          status: 'verifying',
+          error: '',
+          startedAt: Date.now(),
+          text: nextText,
+        },
+      }));
+      pushToast('Saved edit. Re-verifying in background — you can review other items freely.', 'info');
       return res;
     } catch (err) {
       pushToast(err.message, 'error');
@@ -190,19 +313,13 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
 
   async function handleApproveOrEditApprove(overrideBlocked = false) {
     if (!activeAns) return;
+    if (isVerifying) {
+      pushToast('Wait for background verification to finish before approving.', 'info');
+      return;
+    }
     if (isDirty) {
-      const editRes = await handleSaveEdit();
-      if (!editRes) return;
-      const nowBlocked =
-        ['HIGH', 'CRITICAL'].includes(editRes.risk.risk_level) ||
-        editRes.answer_status === 'INSUFFICIENT_EVIDENCE';
-      if (nowBlocked && !overrideBlocked) {
-        pushToast(
-          `Saved edit, but approval is still blocked (${editRes.risk.risk_level} risk). Review updated claims below.`,
-          'info'
-        );
-        return;
-      }
+      await handleSaveEdit();
+      return;
     }
 
     const prevList = listData;
@@ -330,7 +447,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         const idx = items.findIndex((x) => x.id === selectedId);
         const prev = idx <= 0 ? items[0] : items[idx - 1];
         if (prev) selectAnswer(prev.id);
-      } else if (e.key.toLowerCase() === 'a' && activeAns && !isBlocked && !hasCriticalCommitment) {
+      } else if (e.key.toLowerCase() === 'a' && activeAns && !isVerifying && !isBlocked && !hasCriticalCommitment) {
         e.preventDefault();
         handleApproveOrEditApprove(false);
       } else if (e.key.toLowerCase() === 'r' && activeAns) {
@@ -423,7 +540,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                 setFilter(f.id);
                 setOffset(0);
               }}
-              className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer min-h-[36px] ${
+              className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer min-h-[44px] sm:min-h-[34px] ${
                 filter === f.id
                   ? 'bg-blue-600 border-blue-500 text-white'
                   : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
@@ -546,6 +663,39 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                 </div>
               )}
 
+              {/* Background Verifying Status / Failure Retry */}
+              {isVerifying && (
+                <div
+                  role="status"
+                  className="bg-blue-950/60 border border-blue-700/70 rounded-xl p-3.5 text-xs text-blue-100 flex items-center gap-3"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-4 w-4 rounded-full border-2 border-blue-300 border-t-transparent animate-spin shrink-0"
+                  />
+                  <span>
+                    Verifying your edit in the background (claims, commitment firewall, and auditor). You can switch to other questions while this completes; approval unlocks once verification finishes.
+                  </span>
+                </div>
+              )}
+
+              {!isVerifying && activeVerifyErr && (
+                <div
+                  role="alert"
+                  className="bg-red-950/60 border border-red-800 rounded-xl p-3.5 text-xs text-red-200 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <span>Background verification failed: {activeVerifyErr}</span>
+                  <Button
+                    size="sm"
+                    variant="warning"
+                    loading={busyAction === 'edit'}
+                    onClick={() => handleSaveEdit(activeVerify?.text || editText)}
+                  >
+                    Retry Verification
+                  </Button>
+                </div>
+              )}
+
               {/* Blocked Guidance */}
               {isBlocked && blockingReasons.length > 0 && (
                 <div className="bg-amber-950/50 border border-amber-700/70 rounded-xl p-3.5 text-xs space-y-1.5">
@@ -577,10 +727,10 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                     size="sm"
                     variant="secondary"
                     loading={busyAction === 'edit'}
-                    disabled={!editText.trim()}
-                    onClick={handleSaveEdit}
+                    disabled={!editText.trim() || isVerifying}
+                    onClick={() => handleSaveEdit()}
                   >
-                    Save &amp; Re-Verify
+                    {isVerifying ? 'Verifying...' : 'Save & Re-Verify'}
                   </Button>
                   <Button
                     size="sm"
@@ -706,12 +856,12 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                   <Button
                     variant="success"
                     loading={busyAction === 'approve'}
-                    disabled={hasCriticalCommitment || (isBlocked && !isDirty)}
+                    disabled={isVerifying || hasCriticalCommitment || (isBlocked && !isDirty)}
                     onClick={() => handleApproveOrEditApprove(false)}
                   >
-                    {isDirty ? 'Edit & Approve' : 'Approve'}
+                    {isVerifying ? 'Verifying...' : isDirty ? 'Save & Verify' : 'Approve'}
                   </Button>
-                  {isBlocked && !hasCriticalCommitment && isAdmin && (
+                  {isBlocked && !hasCriticalCommitment && isAdmin && !isVerifying && (
                     <Button
                       variant="warning"
                       loading={busyAction === 'override'}

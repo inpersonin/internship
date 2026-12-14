@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import os
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -10,32 +11,39 @@ import uuid
 os.environ["EMBEDDING_BACKEND"] = "hash_test"
 os.environ["LLM_PROVIDER"] = "mock"
 os.environ["AUDITOR_BACKEND"] = "mock"
-os.environ["AUTH_SECRET"] = "test-secret-for-unit-suite-only"
+os.environ["AUTH_SECRET"] = "pytest-deterministic-auth-secret-key-2026"
+os.environ["PROOFGUARD_TEST_MODE"] = "1"
 
 from fastapi import HTTPException
+import psycopg
 
 from app.auth import (
     clear_login_failures,
     create_access_token,
+    get_client_ip,
     hash_password,
     invalidate_user_cache,
     is_login_rate_limited,
     record_login_failure,
     reset_rate_limiter,
+    run_dummy_scrypt,
     verify_access_token,
     verify_password,
 )
+from app.config import settings
 from app.embeddings import _ORG_INDEX_CACHE, invalidate_org_cache
 from app.jobs import (
     RateLimiter,
     enqueue_document_job,
     enqueue_questionnaire_job,
+    enqueue_verify_answer_job,
     mark_orphaned_jobs_failed,
     request_job_cancel,
 )
 from app.main import (
     create_task,
     create_user,
+    edit_answer,
     export_audit_csv,
     export_questionnaire_excel,
     get_answer_detail,
@@ -46,12 +54,16 @@ from app.main import (
     list_questionnaire_answers,
     list_users,
     login,
+    reset_demo_workspace,
+    review_answer,
     run_questionnaire_pipeline,
     simulate_impact,
     update_task,
     update_user,
 )
 from app.models import (
+    AnswerEditRequest,
+    AnswerReviewRequest,
     CreateUserRequest,
     LoginRequest,
     TaskCreateRequest,
@@ -68,6 +80,7 @@ class _DummyClient:
 
 class _DummyRequest:
     client = _DummyClient()
+    headers = {}
 
 
 class _FakeDB:
@@ -84,6 +97,7 @@ class _FakeDB:
         self.jobs: dict[str, dict] = {}
         self.audit_log: list[dict] = []
         self.llm_cache: dict[tuple[str, str], str] = {}
+        self.job_lock = threading.Lock()
 
     def cursor(self):
         return _FakeCursor(self)
@@ -143,12 +157,23 @@ class _FakeCursor:
             }
             self.db.users[uid] = row
             self._results = [dict(row)]
+        elif s.startswith("SELECT id::text AS id, org_id, role, is_active FROM users WHERE id"):
+            uid, org = params
+            u = self.db.users.get(uid)
+            self._results = [dict(u)] if (u and u["org_id"] == org) else []
+        elif s.startswith("SELECT COUNT(*) AS cnt FROM users WHERE org_id = %s AND role = 'admin'"):
+            org, exclude_uid = params
+            cnt = sum(
+                1 for u in self.db.users.values()
+                if u["org_id"] == org and u["role"] == "admin" and u["is_active"] and u["id"] != exclude_uid
+            )
+            self._results = [{"cnt": cnt}]
         elif s.startswith("UPDATE users SET is_active"):
-            is_act, name, uid, org = params
+            is_act, role, name, uid, org = params
             u = self.db.users.get(uid)
             if u and u["org_id"] == org:
-                if is_act is not None:
-                    u["is_active"] = is_act
+                u["is_active"] = is_act
+                u["role"] = role
                 if name is not None:
                     u["name"] = name
                 self._results = [dict(u)]
@@ -168,17 +193,29 @@ class _FakeCursor:
             rows.sort(key=lambda r: r["question_index"])
             self._results = rows
         elif s.startswith("INSERT INTO jobs"):
+            import json as _json
             if "'run_questionnaire'" in s:
                 jid, org, target_id, total, counts_json, detail_mode, actor = params
                 kind = "run_questionnaire"
                 label = "Queued..."
+                with self.db.job_lock:
+                    conflict = any(
+                        j["org_id"] == org and j["kind"] == "run_questionnaire" and j["status"] in ("queued", "running")
+                        for j in self.db.jobs.values()
+                    )
+                    if conflict:
+                        raise psycopg.errors.UniqueViolation("duplicate key value violates unique constraint uq_jobs_active_run_per_org")
+            elif "'verify_answer'" in s:
+                jid, org, target_id, label, detail_mode, actor = params
+                total = 1
+                counts_json = "{}"
+                kind = "verify_answer"
             else:
                 jid, org, target_id, label, actor = params
                 total = 1
                 counts_json = "{}"
                 detail_mode = "concise"
                 kind = "process_document"
-            import json as _json
             row = {
                 "id": jid, "org_id": org, "kind": kind, "target_id": target_id,
                 "status": "queued", "total": total, "done": 0, "failed": 0,
@@ -231,12 +268,38 @@ class _FakeCursor:
                 })
         elif s.startswith("UPDATE jobs SET status = 'done'"):
             import json as _json
-            counts_j, jid = params
+            if "done = 1, current_label = %s" in s:
+                label, counts_j, jid = params
+                j = self.db.jobs.get(jid)
+                if j:
+                    j["status"] = "done"
+                    j["done"] = 1
+                    j["current_label"] = label
+                    j["counts"] = _json.loads(counts_j)
+                    j["finished_at"] = datetime.now(timezone.utc)
+            elif "done = 1, current_label = 'Active'" in s:
+                counts_j, jid = params
+                j = self.db.jobs.get(jid)
+                if j:
+                    j["status"] = "done"
+                    j["done"] = 1
+                    j["counts"] = _json.loads(counts_j)
+                    j["finished_at"] = datetime.now(timezone.utc)
+            else:
+                counts_j, jid = params
+                j = self.db.jobs.get(jid)
+                if j and j["status"] != "cancelled":
+                    j["status"] = "done"
+                    j["counts"] = _json.loads(counts_j)
+                    j["current_label"] = "Completed"
+                    j["finished_at"] = datetime.now(timezone.utc)
+        elif s.startswith("UPDATE jobs SET status = 'failed', failed = 1"):
+            err, jid = params
             j = self.db.jobs.get(jid)
-            if j and j["status"] != "cancelled":
-                j["status"] = "done"
-                j["counts"] = _json.loads(counts_j)
-                j["current_label"] = "Completed"
+            if j:
+                j["status"] = "failed"
+                j["failed"] = 1
+                j["error"] = err
                 j["finished_at"] = datetime.now(timezone.utc)
         elif s.startswith("UPDATE jobs SET status = 'failed', error = %s"):
             err, jid = params
@@ -290,6 +353,42 @@ class _FakeCursor:
             pass
         elif s.startswith("INSERT INTO claim_evidence"):
             pass
+        elif s.startswith("SELECT id::text AS id, question_text, detail_mode, sub_scores, model_info FROM answers"):
+            aid, org = params
+            a = self.db.answers.get(aid)
+            if a and a["org_id"] == org:
+                self._results = [{
+                    "id": aid,
+                    "question_text": a["question_text"],
+                    "detail_mode": a.get("detail_mode", "concise"),
+                    "sub_scores": a.get("sub_scores", {}),
+                    "model_info": a.get("model_info", {}),
+                }]
+        elif s.startswith("UPDATE answers SET edited_text = %s, detail_mode = %s, answer_status = 'VERIFYING'"):
+            edited, dmode, aid, org = params
+            a = self.db.answers.get(aid)
+            if a and a["org_id"] == org:
+                a["edited_text"] = edited
+                a["detail_mode"] = dmode
+                a["answer_status"] = "VERIFYING"
+        elif s.startswith("UPDATE answers SET edited_text = %s, answer_status = %s"):
+            edited, status, risk_level, _sub, _rexp, _av, _af, _cf, aid, org = params
+            a = self.db.answers.get(aid)
+            if a and a["org_id"] == org:
+                a["edited_text"] = edited
+                a["answer_status"] = status
+                a["risk_level"] = risk_level
+        elif s.startswith("UPDATE answers SET answer_status = 'NEEDS_REVIEW'") and "WHERE id = %s" in s:
+            aid, org = params
+            a = self.db.answers.get(aid)
+            if a and a["org_id"] == org and a.get("answer_status") == "VERIFYING":
+                a["answer_status"] = "NEEDS_REVIEW"
+        elif s.startswith("UPDATE answers SET answer_status = 'NEEDS_REVIEW'"):
+            for a in self.db.answers.values():
+                if a.get("answer_status") == "VERIFYING":
+                    a["answer_status"] = "NEEDS_REVIEW"
+        elif s.startswith("SELECT 1 FROM passages WHERE id = %s"):
+            self._results = [{"?column?": 1}]
         elif s.startswith("UPDATE answers SET detail_mode"):
             aid, org = params[-2], params[-1]
             if aid in self.db.answers and self.db.answers[aid]["org_id"] == org:
@@ -595,7 +694,7 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
     def test_07_document_job_invalidates_passage_cache(self):
         from pathlib import Path
         import tempfile
-        _ORG_INDEX_CACHE["org-a"] = [{"id": "stale-passage"}]
+        _ORG_INDEX_CACHE["org-a"] = ([{"id": "stale-passage"}], time.monotonic())
         with tempfile.TemporaryDirectory() as tmp:
             doc_path = Path(tmp) / "policy.txt"
             doc_path.write_text("MFA is mandatory for all production SSH access.", encoding="utf-8")
@@ -620,6 +719,202 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertEqual(self.db.jobs[job["id"]]["status"], "done")
                 self.assertNotIn("org-a", _ORG_INDEX_CACHE)
+
+    def test_08_auth_hardening_xff_secret_dummy_scrypt_and_last_admin(self):
+        class _ProxiedRequest:
+            client = _DummyClient()
+            headers = {"X-Forwarded-For": "198.51.100.10, 10.0.0.1"}
+
+        class _OtherClientRequest:
+            client = _DummyClient()
+            headers = {"X-Forwarded-For": "203.0.113.5, 10.0.0.1"}
+
+        self.assertEqual(get_client_ip(_ProxiedRequest()), "198.51.100.10")
+        self.assertEqual(get_client_ip(_DummyRequest()), "127.0.0.1")
+
+        # Missing or <32 char AUTH_SECRET rejected in non-test mode
+        with patch.object(settings, "is_test_mode", return_value=False):
+            with self.assertRaises(RuntimeError):
+                settings.validate_auth_secret("")
+            with self.assertRaises(RuntimeError):
+                settings.validate_auth_secret("too-short-secret")
+            self.assertEqual(len(settings.validate_auth_secret("x" * 32)), 32)
+
+        with patch("app.main.get_conn", return_value=self.db):
+            # Proxy IP isolation: 5 failures from 198.51.100.10 lock only that client IP, not 203.0.113.5
+            for _ in range(5):
+                with self.assertRaises(HTTPException) as ctx:
+                    login(LoginRequest(email="admin@orga.io", password="wrong", role="admin"), _ProxiedRequest())
+                self.assertEqual(ctx.exception.status_code, 401)
+            with self.assertRaises(HTTPException) as lock_ctx:
+                login(LoginRequest(email="admin@orga.io", password="wrong", role="admin"), _ProxiedRequest())
+            self.assertEqual(lock_ctx.exception.status_code, 429)
+
+            ok = login(LoginRequest(email="admin@orga.io", password="AdminPass123!", role="admin"), _OtherClientRequest())
+            self.assertIn("access_token", ok)
+
+            # Dummy scrypt runs for nonexistent email before returning 401
+            with patch("app.main.run_dummy_scrypt", wraps=run_dummy_scrypt) as dummy_spy:
+                with self.assertRaises(HTTPException) as nf_ctx:
+                    login(LoginRequest(email="nobody@orga.io", password="any", role="admin"), _OtherClientRequest())
+                self.assertEqual(nf_ctx.exception.status_code, 401)
+                self.assertEqual(dummy_spy.call_count, 1)
+
+            # Last active admin cannot be demoted or deactivated
+            admin_ctx = RequestContext(
+                user_id=self.admin_id, org_id="org-a", role="admin", user_name="Alice", email="admin@orga.io"
+            )
+            # Create a second admin only to test demoting when down to 1, first confirm demoting sole admin fails:
+            with self.assertRaises(HTTPException) as dem_ctx:
+                update_user(self.admin_id, UpdateUserRequest(role="reviewer"), ctx=admin_ctx)
+            self.assertEqual(dem_ctx.exception.status_code, 400)
+
+            second = create_user(
+                CreateUserRequest(email="admin2@orga.io", name="Bob", password="second-admin-pw", role="admin"),
+                ctx=admin_ctx,
+            )
+            deact = update_user(second["id"], UpdateUserRequest(is_active=False), ctx=admin_ctx)
+            self.assertFalse(deact["is_active"])
+            # Now Alice is again the sole active admin -> cannot be demoted
+            with self.assertRaises(HTTPException) as dem2_ctx:
+                update_user(self.admin_id, UpdateUserRequest(role="reviewer"), ctx=admin_ctx)
+            self.assertEqual(dem2_ctx.exception.status_code, 400)
+
+    def test_09_partial_unique_index_prevents_concurrent_active_runs(self):
+        q_doc = str(uuid.uuid4())
+        aid = str(uuid.uuid4())
+        self.db.answers[aid] = {
+            "id": aid, "org_id": "org-a", "questionnaire_doc_id": q_doc,
+            "question_index": 1, "question_text": "Is data encrypted?",
+            "answer_status": "PENDING", "risk_level": "LOW",
+        }
+        barrier = threading.Barrier(2)
+        outcomes = []
+        lock = threading.Lock()
+
+        def _worker():
+            barrier.wait()
+            try:
+                # Patch SELECT active check out so both threads race straight into INSERT INTO jobs
+                orig_execute = _FakeCursor.execute
+
+                def _raced_execute(cur_self, sql, params=()):
+                    if "FROM jobs WHERE org_id = %s AND kind = 'run_questionnaire'" in " ".join(sql.split()):
+                        cur_self._results = []
+                        cur_self._idx = 0
+                        return
+                    return orig_execute(cur_self, sql, params)
+
+                with patch.object(_FakeCursor, "execute", _raced_execute):
+                    job = enqueue_questionnaire_job(
+                        org_id="org-a", doc_id=q_doc, detail_mode="concise",
+                        actor_name="Alice", actor_role="admin",
+                    )
+                with lock:
+                    outcomes.append(("ok", job["id"]))
+            except HTTPException as exc:
+                with lock:
+                    outcomes.append(("err", exc.status_code))
+
+        with patch("app.jobs.get_conn", return_value=self.db), patch("app.jobs.load_active_org_passages", return_value=[]):
+            t1 = threading.Thread(target=_worker)
+            t2 = threading.Thread(target=_worker)
+            t1.start()
+            t2.start()
+            t1.join(timeout=5)
+            t2.join(timeout=5)
+
+        statuses = sorted(x[0] for x in outcomes)
+        self.assertEqual(statuses, ["err", "ok"], outcomes)
+        err_codes = [x[1] for x in outcomes if x[0] == "err"]
+        self.assertEqual(err_codes, [409])
+
+    def test_10_async_patch_edit_verifying_blocks_approve_and_surfaces_failure(self):
+        q_doc = str(uuid.uuid4())
+        aid = str(uuid.uuid4())
+        self.db.answers[aid] = {
+            "id": aid, "org_id": "org-a", "questionnaire_doc_id": q_doc,
+            "question_index": 1, "question_text": "Is AES-256 used?",
+            "answer_status": "DRAFTED", "risk_level": "LOW",
+            "detail_mode": "concise", "sub_scores": {"retrieval_relevance": 0.9},
+            "model_info": {}, "commitment_flags": [],
+        }
+        rev_ctx = RequestContext(
+            user_id=self.rev_id, org_id="org-a", role="reviewer", user_name="Rev", email="rev@orga.io"
+        )
+        gate = threading.Event()
+        orig_enqueue = enqueue_verify_answer_job
+
+        def _gated_enqueue(**kwargs):
+            return orig_enqueue(verify_hook=lambda: gate.wait(timeout=5), **kwargs)
+
+        from app.embeddings import embed_texts
+        vec = embed_texts(["Production databases are encrypted at rest with AES-256."])[0]
+        with patch("app.main.get_conn", return_value=self.db), \
+             patch("app.jobs.get_conn", return_value=self.db), \
+             patch("app.pipeline.get_conn", return_value=self.db), \
+             patch("app.main.enqueue_verify_answer_job", side_effect=_gated_enqueue), \
+             patch("app.jobs.load_active_org_passages", return_value=[{
+                 "id": "p-aes", "document_version_id": "v1", "document_id": "d1",
+                 "doc_title": "Encryption Standard", "doc_category": "policy",
+                 "page_or_section": "Section 2",
+                 "text": "Production databases are encrypted at rest with AES-256.",
+                 "text_hash": "h1", "embedding": vec, "scope_tag": "Production databases",
+                 "evidence_date": None, "expiry_date": None, "validity_period": None,
+                 "contains_injection_warning": False,
+             }]):
+            res = edit_answer(
+                aid, AnswerEditRequest(edited_text="Production databases are encrypted at rest with AES-256."), ctx=rev_ctx
+            )
+            self.assertEqual(res["answer_status"], "VERIFYING")
+            self.assertIn("job_id", res)
+
+            # Approving while VERIFYING must fail with 409 Conflict
+            with self.assertRaises(HTTPException) as ap_ctx:
+                review_answer(aid, AnswerReviewRequest(decision="APPROVED"), ctx=rev_ctx)
+            self.assertEqual(ap_ctx.exception.status_code, 409)
+
+            gate.set()
+            for _ in range(80):
+                if self.db.jobs[res["job_id"]]["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(self.db.jobs[res["job_id"]]["status"], "done", self.db.jobs[res["job_id"]])
+            self.assertNotEqual(self.db.answers[aid]["answer_status"], "VERIFYING")
+
+        # Simulated failure sets job failed and reverts VERIFYING -> NEEDS_REVIEW
+        with patch("app.jobs.get_conn", return_value=self.db):
+            self.db.answers[aid]["answer_status"] = "VERIFYING"
+            def _boom():
+                raise RuntimeError("LLM verification timeout")
+            bad_job = enqueue_verify_answer_job(
+                org_id="org-a", answer_id=aid, question_text="Is AES-256 used?",
+                edited_text="Edited", top_similarity=0.8, detail_mode="concise",
+                model_info={}, actor_name="Rev", actor_role="reviewer", verify_hook=_boom,
+            )
+            for _ in range(80):
+                if self.db.jobs[bad_job["id"]]["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(self.db.jobs[bad_job["id"]]["status"], "failed")
+            self.assertIn("LLM verification timeout", self.db.jobs[bad_job["id"]]["error"])
+            self.assertEqual(self.db.answers[aid]["answer_status"], "NEEDS_REVIEW")
+
+    def test_11_demo_org_reset_isolated_and_audited(self):
+        non_demo_admin = RequestContext(
+            user_id=self.admin_id, org_id="org-a", role="admin", user_name="Alice", email="admin@orga.io"
+        )
+        with self.assertRaises(HTTPException) as exc:
+            reset_demo_workspace(ctx=non_demo_admin)
+        self.assertEqual(exc.exception.status_code, 403)
+
+        demo_admin = RequestContext(
+            user_id=str(uuid.uuid4()), org_id="demo", role="admin", user_name="Demo Admin", email="demo-admin@proofguard.demo"
+        )
+        with patch("app.main.reset_demo_org", return_value={"status": "reset", "org_id": "demo", "questions_loaded": 60}) as spy:
+            out = reset_demo_workspace(ctx=demo_admin)
+            self.assertEqual(out["status"], "reset")
+            spy.assert_called_once()
 
 
 if __name__ == "__main__":

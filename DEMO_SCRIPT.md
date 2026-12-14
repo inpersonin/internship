@@ -1,50 +1,39 @@
-# ProofGuard AI — 3-Minute Demo Script (Local Run Fallback)
+# ProofGuard AI — Judge & Live Demo Script (3 Minutes)
 
-Record this demo locally (`uvicorn` + `vite`) so judging is never blocked by Hugging Face Spaces cold starts or free-tier API rate limits.
+Judges can evaluate directly on the live site (**<https://inpersonin.github.io/internship/>**) with one-click synthetic demo credentials (`demo` org — completely separate from private secrets and safely resettable). You can also run locally (`uvicorn` + `vite`) as a rate-limit-free fallback.
 
-## Pre-Demo Setup (30 seconds before recording)
-1. Ensure `.env` (or `.env.local`) defines `DATABASE_URL`, `AUTH_SECRET`, `SEED_ADMIN_PASSWORD`, and `SEED_REVIEWER_PASSWORD`.
-2. Terminal 1: `cd backend && uvicorn app.main:app --port 8000`
-3. Terminal 2: `cd frontend && npm run dev`
-4. Terminal 3: `python3 backend/seed_demo.py http://localhost:8000`
-5. Open `http://localhost:5173` in a clean browser window.
+## Demo Workspace Credentials (Synthetic Data Only)
+- **Demo Admin**: Click **"Use demo admin"** on `#/login` (`demo-admin@proofguard.demo` / `DemoAdmin!2026`)
+- **Demo Reviewer**: Click **"Use demo reviewer"** on `#/login` (`demo-reviewer@proofguard.demo` / `DemoReviewer!2026`)
 
 ---
 
-## Beat-by-Beat Script (180 Seconds)
+## Beat-by-Beat Judge Walkthrough (180 Seconds)
 
-### 0:00 – 0:25 | Admin Sign-In, Needs-Attention Home & Async Jobs
-- Sign in on **Login** using **Admin sign-in** (`admin@clouddesk.io`).
-- Show the **Home** dashboard (`#/dashboard`):
-  - *"Most RFP AI tools confuse a plausible answer with a verified answer. ProofGuard AI separates Admin configuration from Reviewer sign-off using salted scrypt passwords and signed Bearer tokens."*
-  - Point out the **"Needs Attention"** action cards linking directly to unsupported claims, expired evidence, stale answers, and unassigned tasks, plus honest model disclosure banners.
+### 0:00 – 0:25 | One-Click Judge Login & Admin Command Center (`#/dashboard`)
+1. Open **<https://inpersonin.github.io/internship/>**.
+2. Click **"Use demo admin"** -> **"Sign in as Admin"**.
+3. On **Admin Command Center**, highlight:
+   - Live metrics and the **"Needs Attention"** action cards (`Answers Needing Review`, `Unsupported Claims`, `Expired Evidence Claims`, `Unassigned Tasks`, `Failed Jobs`).
+   - Honest model disclosure showing exact provider/model names and `Embeddings: ready`.
 
-### 0:25 – 0:50 | Knowledge Base (`#/knowledge`) & Untrusted-Doc Defense
-- Navigate to **Knowledge**.
-- Show the 9 seeded fictional **CloudDesk** documents:
-  - Point to `03_iso27001_certificate_EXPIRED.pdf` (`Expiry: 2025-10-31`, editable via the Metadata & Versions drawer with inline date validation).
-  - Point to `01_encryption_standard.docx` (`Scope: Production databases only`).
-  - Point to `09_poisoned_vendor_faq.txt` showing the `[1 Injection]` warning chip.
-- Mention uploading a new document immediately returns HTTP `202` and updates progress live via background job polling.
+### 0:25 – 0:55 | Knowledge Base (`#/knowledge`) & Questionnaires (`#/questionnaires`)
+1. Open **Knowledge** (`#/knowledge`): point out all 9 synthetic CloudDesk files, `03_iso27001_certificate_EXPIRED.pdf` (`Expiry: 2025-10-31`), and `09_poisoned_vendor_faq.txt` (`1 Injection` badge).
+2. Open **Questionnaires** (`#/questionnaires`): show `ACME 60-Question Security Questionnaire (Demo)` and explain that **Run Verification** launches an HTTP `202` background job (`ThreadPoolExecutor` + DB partial unique index lock preventing concurrent duplicate runs).
 
-### 0:50 – 1:25 | Live Questionnaire Run (`#/questionnaires`)
-- Navigate to **Questionnaires**, choose **ACME 60-Question Security Questionnaire**, toggle `Detail Mode`, and click **Run Verification**.
-- Show the **live job progress panel**: `done / total`, current question label, ETA, failure count, and **Cancel** / **Resume Remaining** / **Retry Failed** controls backed by `ThreadPoolExecutor` + short per-question transactions.
+### 0:55 – 2:00 | Switch to Demo Reviewer -> Non-Blocking Edit & Guardrails (`#/review`)
+1. Click **Sign Out** in the sidebar -> click **"Use demo reviewer"** -> **"Sign in as Reviewer"**.
+2. Note Admin-only pages (`Knowledge`, `Questionnaires`, `Users`, `Impact`, `Tasks`) are hidden and enforce `403` on the API.
+3. On **Review Queue** (`#/review`, sorted `CRITICAL -> HIGH -> MEDIUM -> LOW`, shortcuts `J`/`K`/`A`/`R`/`E`/`?`):
+   - Click **Q1** -> expand a claim chip to view exact passage text, evidence date, expiry, and scope enforcement.
+   - Click **Q6** (ISO 27001) -> show Python date check blocking expired evidence.
+   - Click into the answer editor (`E`) -> type a conservative edit (or test `"We guarantee 99.99% uptime for all customers"` to trigger the non-overridable **CRITICAL Commitment Firewall**) -> click **Save & Re-Verify**.
+   - **Observe**: **Save & Re-Verify** returns immediately with status `VERIFYING`, disables **Approve** for that item while verification runs in the background, and lets you move cleanly to other questions (`J`/`K`) without freezing the UI! Once verification finishes, it unlocks (or surfaces Retry if failed).
+   - Approve a verified clean question (`A`) -> auto-advances to the next item.
 
-### 1:25 – 2:10 | Role Switch -> Reviewer Sign-In & One-Screen Review Queue (`#/review`)
-- Click **Sign Out** in the sidebar and sign in via **Reviewer sign-in** (`reviewer@clouddesk.io`). Point out that Admin-only pages (`Knowledge`, `Questionnaires`, `Users`) are hidden and return `403` if probed.
-- Stay in **Review Queue** (sorted CRITICAL -> HIGH -> MEDIUM -> LOW, filter chips, `J/K/A/R/E/?` shortcuts, mobile two-screen support):
-  - Open **Q1 ("AES-256")**: click a claim chip to expand the exact retrieved passage (`Production databases only`), evidence date, scope, and verdict rationale.
-  - Open **Q6 ("ISO 27001")**: show Python date check flagging `EXPIRED` (`2025-10-31`) and blocking approval until remediated.
-  - Edit an answer to claim `"We guarantee 99.99% uptime for all customers"` and click **Edit & Re-Check**:
-    - **Commitment Firewall** flags `CRITICAL (Non-overridable)`, explains the `99.9% Enterprise-tier-only` mismatch, routes to `legal`, and keeps **Approve** disabled.
-  - Filter **Insufficient Evidence** (`INSUFFICIENT_EVIDENCE`), show zero fabricated answers, and click **Request Evidence** to open a remediation task.
-  - Click **Approve** on a clean answer and show automatic advance to the next item.
-
-### 2:10 – 3:00 | Tasks Resolution, Change Impact (`#/impact`), & Approval-Gated Export
-- Sign back in as **Admin** (`admin@clouddesk.io`):
-  - Briefly open **Risk Center** (`#/risk`) tabs (`Atomic Claims`, grouped `Commitment Firewall`, `Audit Log`) and **Tasks** (`#/tasks`) showing owner/priority assignment + resolve-with-evidence upload.
-  - Open **Impact** (`#/impact`) and run the **What-If Simulator** (`"Hosting moves from Mumbai to Singapore"`), highlighting `[SIMULATED Only — Never alters approvals]` vs `[OBSERVED]` version diff.
-  - Return to **Questionnaires** and click **Export Approved Excel** + **Export Audit CSV**:
-    - Open the downloaded `.xlsx` to verify merged headers, formatting, and cols `A–D` are intact, with unapproved/insufficient rows safely marked and never fabricated.
-  - Close: *"27 automated backend tests pass (plus smoke_e2e.py and responsive UI checks at 360px, 768px, and 1280px)."*
+### 2:00 – 3:00 | Risk Center, Impact Simulator, Excel Export & Demo Reset
+1. Sign back in via **"Use demo admin"**:
+   - Open **Risk Center** (`#/risk` — `Atomic Claims`, grouped `Commitment Firewall`, `Audit Log`) and **Impact** (`#/impact`).
+   - Run **What-If Simulator** (`"Hosting moves from Mumbai to Frankfurt"`) and point out `[Simulated Only]` (never mutates approvals).
+   - Open **Questionnaires** -> click **Export Approved Excel** (format-preserving `.xlsx` with buyer columns A–D & styles intact, zero fabricated answers) and **Export Audit CSV**.
+   - Finally, return to **Home** (`#/dashboard`) -> click **Reset demo data** -> confirm in the dialog. Wait ~6s as the workspace restores all 9 KB documents, 60 questions, baseline approvals, and logs `DEMO_DATA_RESET` cleanly in the Audit Log!

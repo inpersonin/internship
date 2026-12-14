@@ -15,16 +15,19 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from app.auth import (
     clear_login_failures,
     create_access_token,
+    get_client_ip,
     hash_password,
     invalidate_user_cache,
     is_login_rate_limited,
     record_login_failure,
+    run_dummy_scrypt,
     seed_default_users,
     verify_password,
 )
 from app.change_impact import simulate_what_if_change
 from app.config import settings
 from app.db import check_db_health, get_conn, init_schema
+from app.demo_seed import ensure_demo_org_seeded_async, reset_demo_org
 from app.drafter import draft_answer_for_question
 from app.embeddings import (
     cosine_top_k,
@@ -43,6 +46,7 @@ from app.excel_handler import (
 from app.jobs import (
     enqueue_document_job,
     enqueue_questionnaire_job,
+    enqueue_verify_answer_job,
     mark_orphaned_jobs_failed,
     request_job_cancel,
 )
@@ -93,11 +97,13 @@ app.add_middleware(
 
 @app.on_event("startup")
 def on_startup() -> None:
+    settings.validate_auth_secret()
     ok, _ = check_db_health()
     if ok:
         init_schema()
         mark_orphaned_jobs_failed()
         seed_default_users(get_conn)
+        ensure_demo_org_seeded_async()
     start_embedding_warmup()
 
 
@@ -119,7 +125,7 @@ def health() -> HealthResponse:
 
 @app.post("/api/auth/login")
 def login(body: LoginRequest, request: Request) -> dict:
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = get_client_ip(request)
     email = body.email.strip().lower()
     requested_role = body.role.strip().lower()
 
@@ -141,11 +147,18 @@ def login(body: LoginRequest, request: Request) -> dict:
             )
             user = cur.fetchone()
 
+    # Always execute scrypt work even if email does not exist to equalize login timing.
+    if user is None:
+        run_dummy_scrypt(body.password)
+        pw_ok = False
+    else:
+        pw_ok = verify_password(body.password, user["password_hash"])
+
     valid = (
         user is not None
+        and pw_ok
         and bool(user["is_active"])
         and user["role"] == requested_role
-        and verify_password(body.password, user["password_hash"])
     )
     if not valid:
         record_login_failure(client_ip, email)
@@ -244,21 +257,64 @@ def update_user(
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
+                "SELECT id::text AS id, org_id, role, is_active FROM users WHERE id = %s AND org_id = %s FOR UPDATE",
+                (user_id, ctx.org_id),
+            )
+            target = cur.fetchone()
+            if not target:
+                raise HTTPException(status_code=404, detail="User not found.")
+
+            next_active = target["is_active"] if body.is_active is None else body.is_active
+            next_role = target["role"] if body.role is None else body.role
+            if target["role"] == "admin" and target["is_active"] and (not next_active or next_role != "admin"):
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM users
+                    WHERE org_id = %s AND role = 'admin' AND is_active = TRUE AND id <> %s
+                    """,
+                    (ctx.org_id, user_id),
+                )
+                other_admins = int(cur.fetchone()["cnt"])
+                if other_admins == 0:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Cannot deactivate or demote the last active admin.",
+                    )
+
+            cur.execute(
                 """
                 UPDATE users
-                SET is_active = COALESCE(%s, is_active),
+                SET is_active = %s,
+                    role = %s,
                     name = COALESCE(%s, name),
                     updated_at = NOW()
                 WHERE id = %s AND org_id = %s
                 RETURNING id::text AS id, org_id, email, name, role, is_active, updated_at
                 """,
-                (body.is_active, body.name.strip() if body.name else None, user_id, ctx.org_id),
+                (
+                    next_active,
+                    next_role,
+                    body.name.strip() if body.name else None,
+                    user_id,
+                    ctx.org_id,
+                ),
             )
             row = cur.fetchone()
-            if not row:
-                raise HTTPException(status_code=404, detail="User not found.")
     invalidate_user_cache(user_id)
     return row
+
+
+@app.post("/api/demo/reset")
+def reset_demo_workspace(ctx: RequestContext = Depends(get_request_context)) -> dict:
+    """Admin-only reset for the synthetic 'demo' org so judges can safely experiment."""
+    require_admin(ctx)
+    return reset_demo_org(
+        org_id=ctx.org_id,
+        actor_name=ctx.user_name,
+        actor_role=ctx.role,
+        log_reset=True,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1177,15 +1233,12 @@ def reuse_approved_answer(
     }
 
 
-@app.patch("/api/answers/{answer_id}")
+@app.patch("/api/answers/{answer_id}", status_code=202)
 def edit_answer(
     answer_id: str,
     body: AnswerEditRequest,
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
-    active_passages = get_cached_org_passages(ctx.org_id, load_active_org_passages)
-    llm = make_llm_client()
-
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1196,33 +1249,56 @@ def edit_answer(
             if not row:
                 raise HTTPException(status_code=404, detail="Answer not found.")
 
-            top_sim = float((row["sub_scores"] or {}).get("retrieval_relevance", 0.5))
-            retrieved = cosine_top_k(embed_query(row["question_text"]), active_passages, top_k=4, min_score=0.0)
-            ver_res = run_verification_and_persist(
-                cur=cur,
-                org_id=ctx.org_id,
-                answer_id=answer_id,
-                question_text=row["question_text"],
-                text_to_verify=body.edited_text,
-                base_status="DRAFTED",
-                top_similarity=top_sim,
-                retrieved_passages=retrieved,
-                active_passages=active_passages,
-                llm=llm,
-                actor_name=ctx.user_name,
-                actor_role=ctx.role,
-                detail_mode=body.detail_mode or row["detail_mode"],
-                model_info=row["model_info"] or {},
-                is_human_edit=True,
+            cur.execute(
+                """
+                UPDATE answers
+                SET edited_text = %s,
+                    detail_mode = %s,
+                    answer_status = 'VERIFYING',
+                    validity_status = 'CURRENT',
+                    updated_at = NOW()
+                WHERE id = %s AND org_id = %s
+                """,
+                (
+                    body.edited_text,
+                    body.detail_mode or row["detail_mode"] or "concise",
+                    answer_id,
+                    ctx.org_id,
+                ),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
+                VALUES (%s, 'answer', %s, 'ANSWER_EDITED', %s, %s, %s::jsonb)
+                """,
+                (
+                    ctx.org_id,
+                    answer_id,
+                    ctx.user_name,
+                    ctx.role,
+                    json.dumps({"status": "VERIFYING", "edited_length": len(body.edited_text)}),
+                ),
             )
 
+    top_sim = float((row["sub_scores"] or {}).get("retrieval_relevance", 0.5))
+    detail_mode = body.detail_mode or row["detail_mode"] or "concise"
+    job = enqueue_verify_answer_job(
+        org_id=ctx.org_id,
+        answer_id=answer_id,
+        question_text=row["question_text"],
+        edited_text=body.edited_text,
+        top_similarity=top_sim,
+        detail_mode=detail_mode,
+        model_info=row["model_info"] or {},
+        actor_name=ctx.user_name,
+        actor_role=ctx.role,
+    )
     return {
         "answer_id": answer_id,
-        "answer_status": ver_res["status"],
-        "risk": ver_res["risk"],
-        "claims": ver_res["claims"],
-        "commitments": ver_res["commitments"],
-        "auditor": ver_res["auditor"],
+        "answer_status": "VERIFYING",
+        "edited_text": body.edited_text,
+        "job_id": job["id"],
+        "job": job,
     }
 
 
@@ -1249,6 +1325,11 @@ def review_answer(
 
             was_override = False
             if body.decision == "APPROVED":
+                if ans["answer_status"] == "VERIFYING":
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Answer verification is still in progress. Wait for verification to complete before approving.",
+                    )
                 if not approved_text:
                     raise HTTPException(
                         status_code=400,
