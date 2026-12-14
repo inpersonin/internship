@@ -76,13 +76,18 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   );
 
   useEffect(() => {
-    if (!selectedQId && qList?.length > 0) {
+    setSelectedQId('');
+    setSelectedId('');
+  }, [user?.org_id]);
+
+  useEffect(() => {
+    if ((!selectedQId || (qList && !qList.some((q) => q.id === selectedQId))) && qList?.length > 0) {
       setSelectedQId(qList[0].id);
     }
   }, [qList, selectedQId]);
 
   const listKey = selectedQId
-    ? `answers:${selectedQId}:${filter}:${search}:${offset}`
+    ? `answers:${user?.org_id}:${selectedQId}:${filter}:${search}:${offset}`
     : '';
   const {
     data: listData,
@@ -110,10 +115,19 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
     refresh: refreshDetail,
     setData: setDetailData,
   } = useResource(
-    selectedId ? `answer-detail:${selectedId}` : '',
+    selectedId ? `answer-detail:${user?.org_id}:${selectedId}` : '',
     (signal) => apiRequest(`/api/answers/${selectedId}`, { signal }),
     { enabled: Boolean(selectedId) }
   );
+
+  useEffect(() => {
+    if (detailError && /not found/i.test(detailError) && selectedId) {
+      setSelectedId('');
+      navigate('/review');
+      refreshList();
+      pushToast('Selected question belongs to another workspace or was reset — queue refreshed.', 'info');
+    }
+  }, [detailError, selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const ans = detailData?.answer;
@@ -190,14 +204,14 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
       if (document.hidden || cancelled) return;
       await Promise.all(
         activePollEntries.map(async ([ansId, info]) => {
-          if (Date.now() - info.startedAt > 60000) {
+          if (Date.now() - info.startedAt > 120000) {
             if (!cancelled) {
               setVerifyingMap((prev) => ({
                 ...prev,
                 [ansId]: {
                   ...info,
                   status: 'failed',
-                  error: 'Verification timed out after 60s. Click Retry Verification.',
+                  error: 'Verification timed out after 120s. Click Retry Verification.',
                 },
               }));
             }
@@ -331,6 +345,12 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
       pushToast('Saved edit. Re-verifying in background — you can review other items freely.', 'info');
       return res;
     } catch (err) {
+      if (err?.status === 404) {
+        selectAnswer('');
+        refreshList();
+        pushToast('That question ID is not in this workspace (reset or switched org) — refreshed queue.', 'info');
+        return null;
+      }
       pushToast(err.message, 'error');
       return null;
     } finally {
