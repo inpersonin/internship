@@ -455,7 +455,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         setRejectModalOpen(true);
       } else if (e.key.toLowerCase() === 'e' && activeAns) {
         e.preventDefault();
-        editBoxRef.current?.focus();
+        requestAnimationFrame(() => editBoxRef.current?.focus());
       }
     };
     window.addEventListener('keydown', onKey);

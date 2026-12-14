@@ -139,8 +139,8 @@ export function TasksPage({ navigate, pushToast }) {
         />
       )}
 
-      {/* Mobile cards */}
-      <div className="space-y-3 md:hidden">
+      {/* Mobile & Tablet cards (below lg so 768px never clips multi-column actions) */}
+      <div className="space-y-3 lg:hidden">
         {tasks.map((t) => (
           <div key={t.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -173,7 +173,7 @@ export function TasksPage({ navigate, pushToast }) {
 
       {/* Desktop table */}
       {tasks.length > 0 && (
-        <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+        <div className="hidden lg:block bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
               <tr>

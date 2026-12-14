@@ -199,6 +199,15 @@ export function Drawer({ open, onClose, title, children, side = 'left' }) {
 }
 
 export function ConfirmDialog({ open, title, body, confirmLabel = 'Confirm', variant = 'primary', loading, onConfirm, onCancel }) {
+  useEffect(() => {
+    if (!open || loading) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape' && onCancel) onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, loading, onCancel]);
+
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75">
