@@ -34,7 +34,7 @@ def compute_cache_key(
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _retry_post(url: str, headers: dict, payload: dict, timeout: int = 45, max_retries: int = 3) -> dict:
+def _retry_post(url: str, headers: dict, payload: dict, timeout: int = 25, max_retries: int = 2) -> dict:
     """Synchronous HTTP POST with exponential backoff + jitter for free-tier 429/5xx limits."""
     last_err = None
     for attempt in range(max_retries):

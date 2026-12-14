@@ -6,6 +6,10 @@ export function clearResourceCache() {
   RESOURCE_CACHE.clear();
 }
 
+export function invalidateResourceKey(key) {
+  if (key) RESOURCE_CACHE.delete(key);
+}
+
 /**
  * Stale-while-revalidate resource hook with AbortController and visibility-aware polling.
  */
@@ -17,6 +21,9 @@ export function useResource(key, fetcher, { enabled = true, pollMs = 0 } = {}) {
   const [error, setError] = useState('');
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
+  const activeKeyRef = useRef(key);
+  activeKeyRef.current = key;
+  const manualAbortRef = useRef(null);
 
   const setData = useCallback(
     (updater) => {
@@ -33,21 +40,26 @@ export function useResource(key, fetcher, { enabled = true, pollMs = 0 } = {}) {
 
   const load = useCallback(
     async ({ silent = false, signal } = {}) => {
-      if (!enabled || !key) return;
-      const hasCached = RESOURCE_CACHE.has(key);
+      if (!enabled || !key) return null;
+      const requestKey = key;
+      const hasCached = RESOURCE_CACHE.has(requestKey);
       if (!silent && !hasCached) setLoading(true);
       setValidating(true);
       setError('');
       try {
         const result = await fetcherRef.current(signal);
-        if (signal?.aborted) return;
-        RESOURCE_CACHE.set(key, result);
+        if (signal?.aborted || activeKeyRef.current !== requestKey) return null;
+        RESOURCE_CACHE.set(requestKey, result);
         setDataState(result);
+        return result;
       } catch (err) {
-        if (err?.name === 'AbortError' || signal?.aborted) return;
+        if (err?.name === 'AbortError' || signal?.aborted || activeKeyRef.current !== requestKey) {
+          return null;
+        }
         setError(err?.message || 'Request failed');
+        return null;
       } finally {
-        if (!signal?.aborted) {
+        if (!signal?.aborted && activeKeyRef.current === requestKey) {
           setLoading(false);
           setValidating(false);
         }
@@ -57,8 +69,11 @@ export function useResource(key, fetcher, { enabled = true, pollMs = 0 } = {}) {
   );
 
   useEffect(() => {
+    setError('');
     if (!enabled || !key) {
+      setDataState(undefined);
       setLoading(false);
+      setValidating(false);
       return;
     }
     const cachedVal = RESOURCE_CACHE.get(key);
@@ -67,7 +82,13 @@ export function useResource(key, fetcher, { enabled = true, pollMs = 0 } = {}) {
 
     const ctrl = new AbortController();
     load({ signal: ctrl.signal });
-    return () => ctrl.abort();
+    return () => {
+      ctrl.abort();
+      if (manualAbortRef.current) {
+        manualAbortRef.current.abort();
+        manualAbortRef.current = null;
+      }
+    };
   }, [enabled, key, load]);
 
   useEffect(() => {
@@ -88,7 +109,14 @@ export function useResource(key, fetcher, { enabled = true, pollMs = 0 } = {}) {
     };
   }, [enabled, key, pollMs, load]);
 
-  const refresh = useCallback(() => load({ silent: false }), [load]);
+  const refresh = useCallback(() => {
+    if (manualAbortRef.current) {
+      manualAbortRef.current.abort();
+    }
+    const ctrl = new AbortController();
+    manualAbortRef.current = ctrl;
+    return load({ silent: false, signal: ctrl.signal });
+  }, [load]);
 
   return { data, loading, validating, error, refresh, setData };
 }

@@ -266,9 +266,26 @@ class _FakeCursor:
                     "processed_ids": _json.loads(proc_j),
                     "failed_ids": _json.loads(fail_j),
                 })
+        elif "SELECT id::text AS id FROM jobs WHERE org_id = %s AND kind = 'verify_answer' AND target_id = %s" in s:
+            org, tid = params
+            matching = [
+                j for j in self.db.jobs.values()
+                if j["org_id"] == org and j["kind"] == "verify_answer" and j["target_id"] == tid
+            ]
+            matching.sort(key=lambda j: j["started_at"], reverse=True)
+            self._results = [{"id": matching[0]["id"]}] if matching else []
         elif s.startswith("UPDATE jobs SET status = 'done'"):
             import json as _json
-            if "done = 1, current_label = %s" in s:
+            if "current_label = 'Superseded'" in s:
+                counts_j, jid = params
+                j = self.db.jobs.get(jid)
+                if j:
+                    j["status"] = "done"
+                    j["done"] = 1
+                    j["current_label"] = "Superseded"
+                    j["counts"] = _json.loads(counts_j)
+                    j["finished_at"] = datetime.now(timezone.utc)
+            elif "done = 1, current_label = %s" in s:
                 label, counts_j, jid = params
                 j = self.db.jobs.get(jid)
                 if j:
@@ -389,12 +406,17 @@ class _FakeCursor:
                     "model_info": a.get("model_info", {}),
                 }]
         elif s.startswith("UPDATE answers SET edited_text = %s, detail_mode = %s, answer_status = 'VERIFYING'"):
-            edited, dmode, aid, org = params
+            import json as _json
+            edited, dmode, att_json, aid, org = params
             a = self.db.answers.get(aid)
             if a and a["org_id"] == org:
                 a["edited_text"] = edited
                 a["detail_mode"] = dmode
                 a["answer_status"] = "VERIFYING"
+                a["risk_level"] = "MEDIUM"
+                a["auditor_verdict"] = "PENDING"
+                a["commitment_flags"] = []
+                a["attestation_info"] = _json.loads(att_json)
         elif s.startswith("UPDATE answers SET edited_text = %s, answer_status = %s"):
             import json as _json
             edited, status, risk_level, _sub, _rexp, av, _af, cf_json, att_json, aid, org = params
@@ -1117,6 +1139,92 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
 
             adm_ok = review_answer(comp_id, AnswerReviewRequest(decision="APPROVED"), ctx=admin_ctx)
             self.assertEqual(adm_ok["answer_status"], "APPROVED")
+
+    def test_14_verifying_clears_stale_state_short_edit_and_supersede(self):
+        rev_ctx = RequestContext(
+            org_id="org-a", user_id="u-rev", user_name="Bob Reviewer", email="bob@org-a.com", role="reviewer"
+        )
+        aid = str(uuid.uuid4())
+        q_doc = str(uuid.uuid4())
+        self.db.answers[aid] = {
+            "id": aid, "org_id": "org-a", "questionnaire_doc_id": q_doc,
+            "question_index": 9, "question_text": "Are you FedRAMP Authorized?",
+            "answer_status": "DRAFTED", "risk_level": "LOW", "auditor_verdict": "PASSED",
+            "detail_mode": "concise", "sub_scores": {"retrieval_relevance": 0.5},
+            "model_info": {}, "commitment_flags": [{"risk_class": "HIGH"}],
+            "attestation_info": {}, "draft_text": "Legacy low-risk draft",
+        }
+        old_claim_id = str(uuid.uuid4())
+        self.db.claims[old_claim_id] = {
+            "id": old_claim_id, "org_id": "org-a", "answer_id": aid,
+            "claim_index": 0, "claim_text": "Legacy claim", "status": "VERIFIED",
+            "applicable_scope": None, "rationale": "Old",
+        }
+
+        from app.claim_verifier import _is_trivial_unsubstantive_claim
+        self.assertTrue(_is_trivial_unsubstantive_claim("no"))
+        self.assertTrue(_is_trivial_unsubstantive_claim("okay"))
+        self.assertFalse(_is_trivial_unsubstantive_claim("CloudDesk uses AES-256 encryption."))
+
+        mid_gate = threading.Event()
+        real_enqueue = enqueue_verify_answer_job
+
+        def _gated_enqueue(*args, **kwargs):
+            kwargs["verify_hook"] = lambda: mid_gate.wait(timeout=2.0)
+            return real_enqueue(*args, **kwargs)
+
+        with patch("app.main.get_conn", return_value=self.db), \
+             patch("app.jobs.get_conn", return_value=self.db), \
+             patch("app.pipeline.get_conn", return_value=self.db), \
+             patch("app.jobs.load_active_org_passages", return_value=[]):
+            with patch("app.main.enqueue_verify_answer_job", side_effect=_gated_enqueue):
+                res = edit_answer(aid, AnswerEditRequest(edited_text="no"), ctx=rev_ctx)
+            self.assertEqual(res["answer_status"], "VERIFYING")
+            # Immediate transaction must clear stale LOW/PASSED/claims/commitment_flags
+            self.assertEqual(self.db.answers[aid]["risk_level"], "MEDIUM")
+            self.assertEqual(self.db.answers[aid]["auditor_verdict"], "PENDING")
+            self.assertEqual(self.db.answers[aid]["commitment_flags"], [])
+            self.assertEqual([c for c in self.db.claims.values() if c["answer_id"] == aid], [])
+            mid_gate.set()
+
+            for _ in range(80):
+                if self.db.jobs[res["job_id"]]["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(self.db.jobs[res["job_id"]]["status"], "done")
+            self.assertEqual(self.db.answers[aid]["risk_level"], "HIGH")
+            self.assertEqual(self.db.answers[aid]["auditor_verdict"], "FAILED")
+            self.assertEqual(self.db.answers[aid]["edited_text"], "no")
+
+            # Consecutive edit superseding an older slow verify job must NOT let stale edit win
+            gate = threading.Event()
+            job1 = enqueue_verify_answer_job(
+                org_id="org-a", answer_id=aid, question_text="Are you FedRAMP Authorized?",
+                edited_text="stale earlier edit", top_similarity=0.5, detail_mode="concise",
+                model_info={}, actor_name="Bob Reviewer", actor_role="reviewer",
+                verify_hook=lambda: gate.wait(timeout=2.0),
+            )
+            time.sleep(0.02)
+            # Simulate second edit arriving immediately
+            self.db.answers[aid]["edited_text"] = "newer final edit"
+            job2 = enqueue_verify_answer_job(
+                org_id="org-a", answer_id=aid, question_text="Are you FedRAMP Authorized?",
+                edited_text="newer final edit", top_similarity=0.5, detail_mode="concise",
+                model_info={}, actor_name="Bob Reviewer", actor_role="reviewer",
+            )
+            for _ in range(80):
+                if self.db.jobs[job2["id"]]["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+            gate.set()
+            for _ in range(80):
+                if self.db.jobs[job1["id"]]["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+
+            self.assertTrue(self.db.jobs[job1["id"]]["counts"].get("superseded"))
+            self.assertEqual(self.db.answers[aid]["edited_text"], "newer final edit")
 
 
 if __name__ == "__main__":

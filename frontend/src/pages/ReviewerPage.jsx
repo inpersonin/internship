@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { useResource } from '../hooks/useResource.js';
+import { invalidateResourceKey, useResource } from '../hooks/useResource.js';
 import {
   Button,
   ConfirmDialog,
@@ -45,8 +45,12 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const [evidenceDesc, setEvidenceDesc] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
   const [verifyingMap, setVerifyingMap] = useState({}); // { [answerId]: { jobId, status, error, startedAt, text } }
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState('');
 
   const editBoxRef = useRef(null);
+  const draftEditsRef = useRef({});
+  const handledMissingIdRef = useRef('');
 
   useEffect(() => {
     const f = route.query.get('filter');
@@ -78,6 +82,14 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   useEffect(() => {
     setSelectedQId('');
     setSelectedId('');
+    setEditText('');
+    setAttestChecked(false);
+    setAttestReason('');
+    setOverrideReason('');
+    setExpandedClaimId('');
+    setVerifyingMap({});
+    draftEditsRef.current = {};
+    handledMissingIdRef.current = '';
   }, [user?.org_id]);
 
   useEffect(() => {
@@ -92,6 +104,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const {
     data: listData,
     loading: listLoading,
+    validating: listValidating,
     error: listError,
     refresh: refreshList,
     setData: setListData,
@@ -111,6 +124,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const {
     data: detailData,
     loading: detailLoading,
+    validating: detailValidating,
     error: detailError,
     refresh: refreshDetail,
     setData: setDetailData,
@@ -121,31 +135,83 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   );
 
   useEffect(() => {
-    if (detailError && /not found/i.test(detailError) && selectedId) {
+    if (
+      !detailLoading &&
+      detailError &&
+      /not found/i.test(detailError) &&
+      selectedId &&
+      handledMissingIdRef.current !== selectedId
+    ) {
+      handledMissingIdRef.current = selectedId;
+      invalidateResourceKey(`answer-detail:${user?.org_id}:${selectedId}`);
       setSelectedId('');
       navigate('/review');
       refreshList();
       pushToast('Selected question belongs to another workspace or was reset — queue refreshed.', 'info');
     }
-  }, [detailError, selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [detailError, detailLoading, selectedId, user?.org_id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    const ans = detailData?.answer;
-    if (ans) {
-      setEditText(ans.edited_text || ans.draft_text || '');
+    if (!selectedId) {
+      setEditText('');
       setOverrideReason('');
-      setAttestChecked(Boolean(ans.attestation_info?.attested));
-      setAttestReason(ans.attestation_info?.reason || '');
+      setAttestChecked(false);
+      setAttestReason('');
+      setExpandedClaimId('');
+      return;
+    }
+    const ans = detailData?.answer?.id === selectedId ? detailData.answer : null;
+    if (ans) {
+      const savedDraft = draftEditsRef.current[ans.id];
+      if (savedDraft) {
+        setEditText(savedDraft.editText);
+        setAttestChecked(savedDraft.attestChecked);
+        setAttestReason(savedDraft.attestReason);
+      } else {
+        setEditText(ans.edited_text || ans.draft_text || '');
+        setAttestChecked(Boolean(ans.attestation_info?.attested));
+        setAttestReason(ans.attestation_info?.reason || '');
+      }
+      setOverrideReason('');
+      setExpandedClaimId('');
+    } else {
+      const savedDraft = draftEditsRef.current[selectedId];
+      setEditText(savedDraft ? savedDraft.editText : '');
+      setAttestChecked(savedDraft ? savedDraft.attestChecked : false);
+      setAttestReason(savedDraft ? savedDraft.attestReason : '');
+      setOverrideReason('');
       setExpandedClaimId('');
     }
-  }, [detailData?.answer?.id, detailData?.answer?.draft_text, detailData?.answer?.edited_text]);
+  }, [
+    selectedId,
+    detailData?.answer?.id,
+    detailData?.answer?.draft_text,
+    detailData?.answer?.edited_text,
+    detailData?.answer?.updated_at,
+  ]);
 
   const selectAnswer = useCallback(
     (id) => {
+      if (selectedId && activeAns?.id === selectedId) {
+        const savedText = (activeAns.edited_text || activeAns.draft_text || '').trim();
+        const savedAttObj = activeAns.attestation_info || {};
+        const dirtyNow =
+          editText.trim() !== savedText ||
+          attestChecked !== Boolean(savedAttObj.attested) ||
+          (attestChecked && attestReason.trim() !== (savedAttObj.reason || '').trim());
+        if (dirtyNow) {
+          draftEditsRef.current[selectedId] = { editText, attestChecked, attestReason };
+        } else {
+          delete draftEditsRef.current[selectedId];
+        }
+      }
+      if (id !== selectedId) {
+        handledMissingIdRef.current = '';
+      }
       setSelectedId(id);
       navigate(id ? `/review/${id}` : '/review');
     },
-    [navigate]
+    [navigate, selectedId, detailData?.answer, editText, attestChecked, attestReason] // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const advanceToNext = useCallback(
@@ -158,7 +224,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
     [selectAnswer]
   );
 
-  const activeAns = detailData?.answer;
+  const activeAns = detailData?.answer?.id === selectedId ? detailData.answer : null;
   const activeVerify = activeAns ? verifyingMap[activeAns.id] : null;
   const isVerifying = Boolean(
     activeAns && (activeAns.answer_status === 'VERIFYING' || activeVerify?.status === 'verifying')
@@ -174,7 +240,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         (attestChecked && attestReason.trim() !== (savedAtt.reason || '').trim()))
   );
   const attestInvalid = Boolean(attestChecked && attestReason.trim().length < 5);
-  const claims = detailData?.claims || [];
+  const claims = activeAns ? detailData?.claims || [] : [];
   const commFlags = activeAns?.commitment_flags || [];
   const hasCriticalCommitment = commFlags.some((f) => f.risk_class === 'CRITICAL');
   const hasHardClaimFailure = claims.some((c) =>
@@ -221,8 +287,19 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
             const job = await apiRequest(`/api/jobs/${info.jobId}`);
             if (cancelled) return;
             if (job.status === 'done') {
+              if (job.counts?.superseded) {
+                setVerifyingMap((prev) => {
+                  const next = { ...prev };
+                  if (next[ansId]?.jobId === info.jobId) {
+                    delete next[ansId];
+                  }
+                  return next;
+                });
+                return;
+              }
               const finalStatus = job.counts?.answer_status || 'NEEDS_REVIEW';
               const finalRisk = job.counts?.risk_level;
+              invalidateResourceKey(`answer-detail:${user?.org_id}:${ansId}`);
               setVerifyingMap((prev) => {
                 const next = { ...prev };
                 delete next[ansId];
@@ -250,6 +327,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
               }
               pushToast('Verification complete.', 'success');
             } else if (job.status === 'failed') {
+              invalidateResourceKey(`answer-detail:${user?.org_id}:${ansId}`);
               setVerifyingMap((prev) => ({
                 ...prev,
                 [ansId]: {
@@ -304,6 +382,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
           attestation_reason: attestChecked ? attestReason.trim() : null,
         },
       });
+      delete draftEditsRef.current[ansId];
       setListData((prev) =>
         prev
           ? {
@@ -313,6 +392,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                   ? {
                       ...it,
                       answer_status: 'VERIFYING',
+                      risk_level: 'MEDIUM',
                       has_edit: true,
                     }
                   : it
@@ -324,10 +404,15 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         prev && prev.answer?.id === ansId
           ? {
               ...prev,
+              claims: [],
               answer: {
                 ...prev.answer,
                 edited_text: nextText,
                 answer_status: 'VERIFYING',
+                risk_level: 'MEDIUM',
+                auditor_verdict: 'PENDING',
+                auditor_findings: {},
+                commitment_flags: [],
               },
             }
           : prev
@@ -563,11 +648,33 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
             />
           </div>
           <div className="flex items-center gap-2">
+            {lastRefreshedAt && (
+              <span className="text-[11px] text-slate-400 hidden sm:inline">
+                Updated {lastRefreshedAt}
+              </span>
+            )}
             <Button size="sm" variant="ghost" onClick={() => setHelpOpen(true)}>
               Shortcuts (?)
             </Button>
-            <Button size="sm" variant="secondary" onClick={refreshList}>
-              Refresh
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={manualRefreshing || listValidating || detailValidating}
+              onClick={async () => {
+                setManualRefreshing(true);
+                try {
+                  await Promise.all([
+                    refreshList(),
+                    selectedId ? refreshDetail() : Promise.resolve(null),
+                  ]);
+                  setLastRefreshedAt(new Date().toLocaleTimeString());
+                  pushToast('Queue refreshed.', 'success');
+                } finally {
+                  setManualRefreshing(false);
+                }
+              }}
+            >
+              {manualRefreshing || listValidating || detailValidating ? 'Refreshing...' : 'Refresh'}
             </Button>
           </div>
         </div>
@@ -671,7 +778,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
               title="Select a question from the queue"
               description="Inspect claim-level evidence, risk explanations, commitment flags, and approve or edit answers. Press ? for keyboard shortcuts."
             />
-          ) : detailLoading && !activeAns ? (
+          ) : !activeAns && (detailLoading || !detailError) ? (
             <Skeleton rows={5} />
           ) : detailError && !activeAns ? (
             <ErrorPanel message={detailError} onRetry={refreshDetail} />

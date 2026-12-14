@@ -19,6 +19,9 @@ export function useAuth() {
     clearResourceCache();
     setToken('');
     setUser(null);
+    if (typeof window !== 'undefined') {
+      window.location.hash = '#/login';
+    }
   }, []);
 
   useEffect(() => {
@@ -26,6 +29,9 @@ export function useAuth() {
       clearResourceCache();
       setToken('');
       setUser(null);
+      if (typeof window !== 'undefined') {
+        window.location.hash = '#/login';
+      }
     });
   }, []);
 

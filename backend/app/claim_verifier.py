@@ -176,6 +176,17 @@ def _detect_deterministic_contradiction(claim_text: str, passage_text: str) -> O
     return None
 
 
+def _is_trivial_unsubstantive_claim(claim_text: str) -> bool:
+    """Return True for placeholder or bare yes/no strings lacking verifiable content."""
+    s = (claim_text or "").strip().lower()
+    if s in {"no", "yes", "ok", "okay", "nope", "none", "n/a", "na", "tbd", "idk", "lmao"}:
+        return True
+    words = s.split()
+    if len(words) <= 1 and len(s) <= 5 and not any(ch.isdigit() for ch in s):
+        return True
+    return False
+
+
 def _judge_textual_support(
     claim_text: str,
     best_passage: dict,
@@ -184,6 +195,12 @@ def _judge_textual_support(
 ) -> tuple[str, str]:
     """Judge ONLY whether the passage textually supports the claim (expiry/scope enforced separately in Python)."""
     p_text = best_passage.get("text") or ""
+
+    if _is_trivial_unsubstantive_claim(claim_text):
+        return (
+            "UNSUPPORTED",
+            f"Claim '{claim_text}' is an ungrounded/non-substantive statement without supporting KB evidence.",
+        )
 
     # 1. Deterministic factual contradiction check
     contradiction = _detect_deterministic_contradiction(claim_text, p_text)

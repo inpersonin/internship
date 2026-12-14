@@ -186,7 +186,11 @@ def audit_answer(
 
     # If live Gemini API or local Qwen auditor is enabled and we have a draft, run it too
     # (never allowing the LLM to downgrade a deterministic FAILED verdict).
-    if draft_text and backend in ("gemini", "local_qwen"):
+    if (
+        draft_text
+        and backend in ("gemini", "local_qwen")
+        and base_result["verdict"] not in ("FAILED", "INSUFFICIENT_EVIDENCE")
+    ):
         sys_p = load_prompt("audit_answer")
         user_p = (
             f"QUESTION: {question_text}\n"

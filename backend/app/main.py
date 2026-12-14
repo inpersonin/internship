@@ -1258,18 +1258,38 @@ def edit_answer(
                 raise HTTPException(status_code=404, detail="Answer not found.")
 
             cur.execute(
+                "DELETE FROM claims WHERE answer_id = %s AND org_id = %s",
+                (answer_id, ctx.org_id),
+            )
+            pending_att = (
+                {
+                    "attested": True,
+                    "attested_by": ctx.user_name,
+                    "reason": (body.attestation_reason or "").strip(),
+                }
+                if body.attest_without_evidence
+                else {}
+            )
+            cur.execute(
                 """
                 UPDATE answers
                 SET edited_text = %s,
                     detail_mode = %s,
                     answer_status = 'VERIFYING',
                     validity_status = 'CURRENT',
+                    risk_level = 'MEDIUM',
+                    risk_explanation = 'Verification in progress for updated response.',
+                    auditor_verdict = 'PENDING',
+                    auditor_findings = '{}'::jsonb,
+                    commitment_flags = '[]'::jsonb,
+                    attestation_info = %s::jsonb,
                     updated_at = NOW()
                 WHERE id = %s AND org_id = %s
                 """,
                 (
                     body.edited_text,
                     body.detail_mode or row["detail_mode"] or "concise",
+                    json.dumps(pending_att),
                     answer_id,
                     ctx.org_id,
                 ),

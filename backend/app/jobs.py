@@ -767,6 +767,29 @@ def enqueue_verify_answer_job(
 
             with get_conn() as conn:
                 with conn.cursor() as cur:
+                    # Skip persisting if a newer edit/verification job superseded this one
+                    cur.execute(
+                        """
+                        SELECT id::text AS id FROM jobs
+                        WHERE org_id = %s AND kind = 'verify_answer' AND target_id = %s
+                        ORDER BY started_at DESC
+                        LIMIT 1
+                        """,
+                        (org_id, answer_id),
+                    )
+                    latest_job = cur.fetchone()
+                    if latest_job and latest_job["id"] != job_id:
+                        cur.execute(
+                            """
+                            UPDATE jobs
+                            SET status = 'done', done = 1, current_label = 'Superseded',
+                                counts = %s::jsonb, finished_at = NOW(), updated_at = NOW()
+                            WHERE id = %s
+                            """,
+                            (json.dumps({"superseded": True}), job_id),
+                        )
+                        return
+
                     ver_res = run_verification_and_persist(
                         cur=cur,
                         org_id=org_id,
