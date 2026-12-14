@@ -48,7 +48,8 @@ def _get_st_model():
     if _MODEL_SINGLETON is None:
         from sentence_transformers import SentenceTransformer
 
-        _MODEL_SINGLETON = SentenceTransformer(settings.EMBEDDING_MODEL)
+        device = os.getenv("EMBEDDING_DEVICE", "cpu")
+        _MODEL_SINGLETON = SentenceTransformer(settings.EMBEDDING_MODEL, device=device)
     return _MODEL_SINGLETON
 
 
