@@ -103,9 +103,25 @@ def get_conn(direct: bool = False) -> Iterator["psycopg.Connection"]:
 
 def init_schema() -> None:
     """Apply schema.sql idempotently on startup using the direct (unpooled) connection."""
-    sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with get_conn(direct=True) as conn:
         with conn.cursor() as cur:
+            # Skip DDL locks during rolling container restarts if all 10 tables already exist.
+            cur.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM information_schema.tables
+                WHERE table_schema = 'public'
+                  AND table_name IN (
+                      'documents', 'document_versions', 'passages', 'answers',
+                      'claims', 'claim_evidence', 'approvals', 'tasks',
+                      'audit_log', 'llm_cache'
+                  )
+                """
+            )
+            row = cur.fetchone()
+            if row and row["cnt"] == 10:
+                return
+            sql = SCHEMA_PATH.read_text(encoding="utf-8")
             cur.execute(sql)
 
 
