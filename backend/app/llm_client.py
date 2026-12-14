@@ -267,16 +267,25 @@ class LLMClient:
 
 def make_postgres_cache_hooks(get_conn_fn):
     """Create (cache_getter, cache_setter) bound to the Postgres `llm_cache` table."""
+    loaded_orgs: set[str] = set()
+    mem_cache: dict[tuple[str, str], str] = {}
 
-    def getter(org_id: str, cache_key: str) -> Optional[str]:
+    def _ensure_org_loaded(org_id: str) -> None:
+        if org_id in loaded_orgs:
+            return
         with get_conn_fn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT response_text FROM llm_cache WHERE org_id = %s AND cache_key = %s",
-                    (org_id, cache_key),
+                    "SELECT cache_key, response_text FROM llm_cache WHERE org_id = %s",
+                    (org_id,),
                 )
-                row = cur.fetchone()
-                return row["response_text"] if row else None
+                for row in cur.fetchall():
+                    mem_cache[(org_id, row["cache_key"])] = row["response_text"]
+        loaded_orgs.add(org_id)
+
+    def getter(org_id: str, cache_key: str) -> Optional[str]:
+        _ensure_org_loaded(org_id)
+        return mem_cache.get((org_id, cache_key))
 
     def setter(
         org_id: str,
@@ -286,6 +295,7 @@ def make_postgres_cache_hooks(get_conn_fn):
         prompt_version: str,
         response_text: str,
     ) -> None:
+        mem_cache[(org_id, cache_key)] = response_text
         with get_conn_fn() as conn:
             with conn.cursor() as cur:
                 cur.execute(

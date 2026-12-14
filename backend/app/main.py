@@ -1131,6 +1131,7 @@ def run_questionnaire_pipeline(
     doc_id: str,
     detail_mode: str = Query(default="concise", pattern="^(concise|detailed)$"),
     limit: Optional[int] = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
     require_admin(ctx)
@@ -1148,22 +1149,30 @@ def run_questionnaire_pipeline(
 
     with get_conn() as conn:
         with conn.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS total FROM answers WHERE org_id = %s AND questionnaire_doc_id = %s",
+                (ctx.org_id, doc_id),
+            )
+            total_questions = cur.fetchone()["total"]
+            if total_questions == 0:
+                raise HTTPException(status_code=404, detail="Questionnaire has no questions.")
+
             sql = """
                 SELECT id::text AS id, question_index, question_text
                 FROM answers
                 WHERE org_id = %s AND questionnaire_doc_id = %s
                 ORDER BY question_index ASC
             """
-            params = [ctx.org_id, doc_id]
-            if limit:
-                sql += " LIMIT %s"
-                params.append(limit)
+            params: list = [ctx.org_id, doc_id]
+            if limit is not None:
+                sql += " LIMIT %s OFFSET %s"
+                params.extend([limit, offset])
+            elif offset > 0:
+                sql += " OFFSET %s"
+                params.append(offset)
             cur.execute(sql, params)
             rows = cur.fetchall()
-            if not rows:
-                raise HTTPException(status_code=404, detail="Questionnaire has no questions.")
 
-            processed_for_consistency = []
             for row in rows:
                 draft_res = draft_answer_for_question(
                     question_text=row["question_text"],
@@ -1188,14 +1197,6 @@ def run_questionnaire_pipeline(
                     model_info=draft_res["model_info"],
                     gap_task=draft_res.get("gap_task"),
                 )
-                processed_for_consistency.append(
-                    {
-                        "id": row["id"],
-                        "question_index": row["question_index"],
-                        "draft_text": draft_res["draft_text"],
-                        "edited_text": None,
-                    }
-                )
                 if draft_res["answer_status"] == "INSUFFICIENT_EVIDENCE":
                     insufficient += 1
                 else:
@@ -1203,8 +1204,18 @@ def run_questionnaire_pipeline(
                 if ver_res["risk"]["risk_level"] in ("HIGH", "CRITICAL"):
                     flagged_high_risk += 1
 
-            # Minor feature: cross-answer consistency check
-            conflicts = check_cross_answer_consistency(processed_for_consistency)
+            # Minor feature: cross-answer consistency check across all answers in this questionnaire
+            cur.execute(
+                """
+                SELECT id::text AS id, question_index, draft_text, edited_text
+                FROM answers
+                WHERE org_id = %s AND questionnaire_doc_id = %s
+                ORDER BY question_index ASC
+                """,
+                (ctx.org_id, doc_id),
+            )
+            all_answers_for_consistency = cur.fetchall()
+            conflicts = check_cross_answer_consistency(all_answers_for_consistency)
             for aid, cflags in conflicts.items():
                 cur.execute(
                     "UPDATE answers SET consistency_flags = %s::jsonb WHERE id = %s AND org_id = %s",
@@ -1213,6 +1224,7 @@ def run_questionnaire_pipeline(
 
     return {
         "questionnaire_doc_id": doc_id,
+        "total_questions": total_questions,
         "processed": drafted + insufficient,
         "drafted": drafted,
         "insufficient_evidence": insufficient,

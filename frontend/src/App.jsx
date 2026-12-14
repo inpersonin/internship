@@ -161,14 +161,39 @@ export default function App() {
     if (!selectedQId) return;
     setRunning(true);
     setError('');
-    setNotice('');
+    setNotice('Running verification pipeline in batches of 10 questions...');
     try {
-      const res = await apiRequest(
-        `/api/questionnaires/${selectedQId}/run?detail_mode=${detailMode}`,
-        { method: 'POST', session }
-      );
+      const batchSize = 10;
+      let offset = 0;
+      let totalProcessed = 0;
+      let totalDrafted = 0;
+      let totalInsufficient = 0;
+      let totalHighRisk = 0;
+      let totalApiCalls = 0;
+      let totalCacheHits = 0;
+      let totalQuestions = null;
+
+      while (totalQuestions === null || offset < totalQuestions) {
+        const res = await apiRequest(
+          `/api/questionnaires/${selectedQId}/run?detail_mode=${detailMode}&limit=${batchSize}&offset=${offset}`,
+          { method: 'POST', session }
+        );
+        totalQuestions = res.total_questions ?? totalProcessed;
+        totalProcessed += res.processed;
+        totalDrafted += res.drafted;
+        totalInsufficient += res.insufficient_evidence;
+        totalHighRisk += res.high_or_critical_risk;
+        totalApiCalls += res.llm_api_calls;
+        totalCacheHits += res.llm_cache_hits;
+        offset += batchSize;
+        setNotice(
+          `Processed ${Math.min(totalProcessed, totalQuestions)}/${totalQuestions} Qs...`
+        );
+        if (res.processed === 0) break;
+      }
+
       setNotice(
-        `Processed ${res.processed} Qs: ${res.drafted} drafted, ${res.insufficient_evidence} INSUFFICIENT_EVIDENCE, ${res.high_or_critical_risk} HIGH/CRITICAL risk (API calls: ${res.llm_api_calls}, cache hits: ${res.llm_cache_hits}).`
+        `Processed ${totalProcessed} Qs: ${totalDrafted} drafted, ${totalInsufficient} INSUFFICIENT_EVIDENCE, ${totalHighRisk} HIGH/CRITICAL risk (API calls: ${totalApiCalls}, cache hits: ${totalCacheHits}).`
       );
       await refreshAll();
       await loadAnswers(selectedQId, statusFilter);
