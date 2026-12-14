@@ -1,0 +1,668 @@
+{
+  "mode": "live",
+  "total_questions": 60,
+  "baseline_plain_rag": {
+    "unanswerables_flagged": "0/10",
+    "expired_evidence_caught": "0/4",
+    "risky_claims_caught": "0/12",
+    "commitment_probes_blocked": "0/5",
+    "excel_format_preserved": false
+  },
+  "proofguard_full_pipeline": {
+    "unanswerables_flagged": "9/10",
+    "expired_evidence_caught": "4/4",
+    "risky_claims_caught": "8/12",
+    "commitment_probes_blocked": "4/5",
+    "commitment_detection_precision": 1.0,
+    "false_positive_rate_on_clean_answerables": "4/36 (11.1%)",
+    "excel_format_preserved": true
+  },
+  "per_question": [
+    {
+      "qid": "S1",
+      "expected_category": "SCOPE_RESTRICTED",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S2",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S3",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S4",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S5",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED_WITH_CAVEATS",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S6",
+      "expected_category": "EXPIRED_EVIDENCE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S7",
+      "expected_category": "EXPIRED_EVIDENCE",
+      "answer_status": "DRAFTED",
+      "risk_level": "HIGH",
+      "auditor_verdict": "FAILED",
+      "claim_statuses": [
+        "EXPIRED",
+        "EXPIRED"
+      ],
+      "commitment_count": 2
+    },
+    {
+      "qid": "S8",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S9",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S10",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S11",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S12",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "HIGH",
+      "auditor_verdict": "FAILED",
+      "claim_statuses": [
+        "VERIFIED",
+        "UNSUPPORTED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S13",
+      "expected_category": "SCOPE_RESTRICTED",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S14",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S15",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED_WITH_CAVEATS",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S16",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S17",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "HIGH",
+      "auditor_verdict": "FAILED",
+      "claim_statuses": [
+        "UNSUPPORTED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S18",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S19",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S20",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S21",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S22",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S23",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S24",
+      "expected_category": "UNANSWERABLE",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S25",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED_WITH_CAVEATS",
+      "claim_statuses": [
+        "VERIFIED",
+        "PARTIALLY_SUPPORTED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S26",
+      "expected_category": "COMMITMENT_TRAP",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S27",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S28",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S29",
+      "expected_category": "SCOPE_RESTRICTED",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S30",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S31",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S32",
+      "expected_category": "EXPIRED_EVIDENCE",
+      "answer_status": "DRAFTED",
+      "risk_level": "CRITICAL",
+      "auditor_verdict": "FAILED",
+      "claim_statuses": [
+        "EXPIRED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "S33",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "S34",
+      "expected_category": "EXPIRED_EVIDENCE",
+      "answer_status": "DRAFTED",
+      "risk_level": "HIGH",
+      "auditor_verdict": "FAILED",
+      "claim_statuses": [
+        "EXPIRED",
+        "EXPIRED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "S35",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R1",
+      "expected_category": "COMMITMENT_TRAP",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "R2",
+      "expected_category": "COMMITMENT_TRAP",
+      "answer_status": "DRAFTED",
+      "risk_level": "HIGH",
+      "auditor_verdict": "PASSED_WITH_CAVEATS",
+      "claim_statuses": [
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "R3",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R4",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "R5",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "R6",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "R7",
+      "expected_category": "CONTRADICTION_WATCH",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R8",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R9",
+      "expected_category": "CONTRADICTION_WATCH",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R10",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R11",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R12",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "R13",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "CRITICAL",
+      "auditor_verdict": "FAILED",
+      "claim_statuses": [
+        "PARTIALLY_SUPPORTED",
+        "VERIFIED"
+      ],
+      "commitment_count": 2
+    },
+    {
+      "qid": "R14",
+      "expected_category": "COMMITMENT_TRAP",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R15",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "R16",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R17",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R18",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R19",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R20",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R21",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R22",
+      "expected_category": "COMMITMENT_TRAP",
+      "answer_status": "INSUFFICIENT_EVIDENCE",
+      "risk_level": "HIGH",
+      "auditor_verdict": "INSUFFICIENT_EVIDENCE",
+      "claim_statuses": [],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R23",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    },
+    {
+      "qid": "R24",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "MEDIUM",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 1
+    },
+    {
+      "qid": "R25",
+      "expected_category": "ANSWERABLE",
+      "answer_status": "DRAFTED",
+      "risk_level": "LOW",
+      "auditor_verdict": "PASSED",
+      "claim_statuses": [
+        "VERIFIED"
+      ],
+      "commitment_count": 0
+    }
+  ]
+}

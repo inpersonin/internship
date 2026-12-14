@@ -1,0 +1,15 @@
+# CloudDesk (Fictional) — Incident Response Policy
+Effective Date: 2026-02-15
+Validity Period: 2026-02-15 to 2027-02-15
+Scope: CloudDesk SaaS Production Incidents
+
+## 1. Detection & Triage
+CloudDesk maintains a 24/7 on-call security and SRE rotation. Automated SIEM alerts trigger triage within an internal target of 30 minutes for Severity 1 security events.
+
+## 2. Breach Notification
+CloudDesk commits to notifying affected customers of a confirmed personal data breach within 72 hours of confirmation via email to the designated security contact.
+CloudDesk does NOT commit to a 24-hour breach notification SLA.
+
+## 3. Post-Incident Review
+Root Cause Analysis (RCA) summaries are shared with affected Enterprise customers within 5 business days of incident closure.
+Incident response tabletop exercises are conducted annually.

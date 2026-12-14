@@ -1,0 +1,15 @@
+# CloudDesk (Fictional) — Disaster Recovery Exercise Report
+Effective Date: 2026-04-18
+Test Date: 2026-04-18
+Validity Period: 2026-04-18 to 2027-04-18
+Scope: CloudDesk HR Core Production Stack (Mumbai ap-south-1)
+
+## 1. Planned Targets vs Measured Results
+CloudDesk's internal DR policy defines planned recovery targets of RTO = 4 hours and RPO = 1 hour.
+However, during the actual tabletop and failover exercise conducted on 2026-04-18, the MEASURED results were:
+- Measured RTO: 6 hours 20 minutes (exceeded 4-hour target due to manual DNS cutover and read-replica promotion delays).
+- Measured RPO: 2 hours 15 minutes (exceeded 1-hour target because automated snapshots run weekly and manual pre-test sync lagged).
+
+## 2. Remediation Actions
+Infrastructure opened remediation tickets to automate DNS failover; these improvements are planned and NOT yet verified in a follow-up test.
+DR targets are internal engineering objectives and NOT contractual SLA commitments.

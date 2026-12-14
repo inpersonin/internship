@@ -1,0 +1,4 @@
+Subprocessor (Fictional),Purpose,Hosting Region,Data Processed,Effective Date,Scope
+CloudCore Infrastructure India,Primary cloud compute and PostgreSQL database hosting,"Mumbai, India (ap-south-1)",Customer HR records and payroll metadata,2026-01-10,Production HR Core
+MailRelay Synthetic Services,Transactional email notifications,"Mumbai, India (ap-south-1)",Employee work email addresses and notification templates,2026-01-10,Email notifications
+LogVault Telemetry Demo,Centralized application logging,"Mumbai, India (ap-south-1)",System logs (PII scrubbed prior to ingestion),2026-01-10,Application monitoring
