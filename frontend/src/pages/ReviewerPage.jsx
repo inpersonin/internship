@@ -36,6 +36,8 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const [expandedClaimId, setExpandedClaimId] = useState('');
   const [editText, setEditText] = useState('');
   const [overrideReason, setOverrideReason] = useState('');
+  const [attestChecked, setAttestChecked] = useState(false);
+  const [attestReason, setAttestReason] = useState('');
   const [busyAction, setBusyAction] = useState('');
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
@@ -118,6 +120,8 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
     if (ans) {
       setEditText(ans.edited_text || ans.draft_text || '');
       setOverrideReason('');
+      setAttestChecked(Boolean(ans.attestation_info?.attested));
+      setAttestReason(ans.attestation_info?.reason || '');
       setExpandedClaimId('');
     }
   }, [detailData?.answer?.id, detailData?.answer?.draft_text, detailData?.answer?.edited_text]);
@@ -148,10 +152,25 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const activeVerifyErr = activeVerify?.status === 'failed' ? activeVerify.error : '';
 
   const originalText = (activeAns?.edited_text || activeAns?.draft_text || '').trim();
-  const isDirty = Boolean(activeAns && editText.trim() !== originalText);
+  const savedAtt = activeAns?.attestation_info || {};
+  const isDirty = Boolean(
+    activeAns &&
+      (editText.trim() !== originalText ||
+        attestChecked !== Boolean(savedAtt.attested) ||
+        (attestChecked && attestReason.trim() !== (savedAtt.reason || '').trim()))
+  );
+  const attestInvalid = Boolean(attestChecked && attestReason.trim().length < 5);
   const claims = detailData?.claims || [];
   const commFlags = activeAns?.commitment_flags || [];
   const hasCriticalCommitment = commFlags.some((f) => f.risk_class === 'CRITICAL');
+  const hasHardClaimFailure = claims.some((c) =>
+    ['UNSUPPORTED', 'CONTRADICTED', 'EXPIRED', 'SCOPE_MISMATCH'].includes(c.status)
+  );
+  const attRequiresAdmin = Boolean(savedAtt.attested && savedAtt.requires_admin_approval);
+  const attBlockedForRole = Boolean(attRequiresAdmin && !isAdmin);
+  const canDirectAdminComplianceApprove = Boolean(
+    isAdmin && attRequiresAdmin && !hasCriticalCommitment && !hasHardClaimFailure
+  );
   const isBlocked = Boolean(
     activeAns &&
       (['HIGH', 'CRITICAL'].includes(activeAns.risk_level) ||
@@ -256,12 +275,20 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   async function handleSaveEdit(overrideText) {
     const nextText = (typeof overrideText === 'string' ? overrideText : editText).trim();
     if (!activeAns || !nextText) return null;
+    if (attestInvalid) {
+      pushToast('Enter a written attestation reason (at least 5 characters).', 'error');
+      return null;
+    }
     const ansId = activeAns.id;
     setBusyAction('edit');
     try {
       const res = await apiRequest(`/api/answers/${ansId}`, {
         method: 'PATCH',
-        body: { edited_text: nextText },
+        body: {
+          edited_text: nextText,
+          attest_without_evidence: attestChecked,
+          attestation_reason: attestChecked ? attestReason.trim() : null,
+        },
       });
       setListData((prev) =>
         prev
@@ -696,6 +723,21 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                 </div>
               )}
 
+              {/* Human Attestation Banner */}
+              {savedAtt.attested && (
+                <div className="bg-amber-950/50 border border-amber-700/80 rounded-xl p-3.5 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-200">
+                      {savedAtt.label || `attested by ${savedAtt.attested_by}, no document evidence`}
+                    </span>
+                    {savedAtt.requires_admin_approval && (
+                      <StatusChip status="HIGH" label="Compliance: Admin Approval Required" />
+                    )}
+                  </div>
+                  {savedAtt.reason && <div className="text-amber-100/90">Reason: {savedAtt.reason}</div>}
+                </div>
+              )}
+
               {/* Blocked Guidance */}
               {isBlocked && blockingReasons.length > 0 && (
                 <div className="bg-amber-950/50 border border-amber-700/70 rounded-xl p-3.5 text-xs space-y-1.5">
@@ -722,12 +764,41 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                   placeholder="INSUFFICIENT EVIDENCE — no fabricated answer generated."
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-sm text-slate-100"
                 />
+                {/* Attest without document evidence */}
+                <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-2">
+                  <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer min-h-[32px]">
+                    <input
+                      id="attest-checkbox"
+                      type="checkbox"
+                      checked={attestChecked}
+                      onChange={(e) => setAttestChecked(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-amber-500"
+                    />
+                    <span className="font-medium">Attest without document evidence</span>
+                  </label>
+                  {attestChecked && (
+                    <div className="space-y-1">
+                      <label htmlFor="attest-reason" className="block text-[11px] text-amber-300">
+                        Written attestation reason (required, logged to audit trail; compliance topics require Admin approval)
+                      </label>
+                      <input
+                        id="attest-reason"
+                        type="text"
+                        value={attestReason}
+                        onChange={(e) => setAttestReason(e.target.value)}
+                        placeholder="e.g., Confirmed with Infra Lead during Q4 engineering review (at least 5 chars)"
+                        className="w-full min-h-[44px] sm:min-h-[36px] bg-slate-900 border border-amber-700/70 rounded-lg px-3 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
                     variant="secondary"
                     loading={busyAction === 'edit'}
-                    disabled={!editText.trim() || isVerifying}
+                    disabled={!editText.trim() || isVerifying || attestInvalid}
                     onClick={() => handleSaveEdit()}
                   >
                     {isVerifying ? 'Verifying...' : 'Save & Re-Verify'}
@@ -769,6 +840,12 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                           {expanded && (
                             <div className="px-3 pb-3 pt-1 border-t border-slate-800/80 text-xs space-y-1.5">
                               <div className="text-slate-300">{c.rationale}</div>
+                              {c.status === 'HUMAN_ATTESTED' && (
+                                <div className="text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded-lg p-2">
+                                  {savedAtt.label || `attested by ${savedAtt.attested_by || 'Reviewer'}, no document evidence`}
+                                  {savedAtt.reason ? ` — ${savedAtt.reason}` : ''}
+                                </div>
+                              )}
                               {c.doc_title ? (
                                 <div className="bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-1">
                                   <div className="text-blue-300 font-semibold">
@@ -780,9 +857,9 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                                   </div>
                                   <p className="text-slate-200 whitespace-pre-wrap pt-1">{c.passage_text}</p>
                                 </div>
-                              ) : (
+                              ) : c.status !== 'HUMAN_ATTESTED' ? (
                                 <div className="text-red-300">No backing passage linked to this claim.</div>
-                              )}
+                              ) : null}
                             </div>
                           )}
                         </div>
@@ -856,12 +933,24 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                   <Button
                     variant="success"
                     loading={busyAction === 'approve'}
-                    disabled={isVerifying || hasCriticalCommitment || (isBlocked && !isDirty)}
+                    disabled={
+                      isVerifying ||
+                      hasCriticalCommitment ||
+                      attestInvalid ||
+                      (attBlockedForRole && !isDirty) ||
+                      (isBlocked && !canDirectAdminComplianceApprove && !isDirty)
+                    }
                     onClick={() => handleApproveOrEditApprove(false)}
                   >
-                    {isVerifying ? 'Verifying...' : isDirty ? 'Save & Verify' : 'Approve'}
+                    {isVerifying
+                      ? 'Verifying...'
+                      : isDirty
+                      ? 'Save & Verify'
+                      : canDirectAdminComplianceApprove
+                      ? 'Admin Approve Attestation'
+                      : 'Approve'}
                   </Button>
-                  {isBlocked && !hasCriticalCommitment && isAdmin && !isVerifying && (
+                  {isBlocked && !canDirectAdminComplianceApprove && !hasCriticalCommitment && isAdmin && !isVerifying && (
                     <Button
                       variant="warning"
                       loading={busyAction === 'override'}

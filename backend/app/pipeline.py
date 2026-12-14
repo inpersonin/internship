@@ -5,7 +5,7 @@ import uuid
 from typing import Optional
 
 from app.auditor import audit_answer
-from app.claim_verifier import verify_answer_claims
+from app.claim_verifier import is_compliance_attestation, verify_answer_claims
 from app.commitment_firewall import inspect_commitments
 from app.db import get_conn
 from app.llm_client import LLMClient, make_postgres_cache_hooks
@@ -71,6 +71,8 @@ def run_verification_and_persist(
     is_human_edit: bool = False,
     reused_from_answer_id: Optional[str] = None,
     auditor_backend_override: Optional[str] = None,
+    attest_without_evidence: bool = False,
+    attestation_reason: Optional[str] = None,
 ) -> dict:
     """Shared pipeline: claim verification -> commitment firewall -> independent auditor -> risk -> DB persist."""
     claims = (
@@ -78,6 +80,29 @@ def run_verification_and_persist(
         if text_to_verify
         else []
     )
+
+    reason_clean = (attestation_reason or "").strip()
+    attestation_info: dict = {}
+    if attest_without_evidence and claims and reason_clean:
+        any_attested = False
+        for c in claims:
+            if c["status"] in ("UNSUPPORTED", "PARTIALLY_SUPPORTED"):
+                c["status"] = "HUMAN_ATTESTED"
+                c["rationale"] = f"attested by {actor_name}, no document evidence — Reason: {reason_clean}"
+                c["evidence"] = None
+                any_attested = True
+        if any_attested:
+            is_comp, topics = is_compliance_attestation(question_text, text_to_verify or "")
+            attestation_info = {
+                "attested": True,
+                "attested_by": actor_name,
+                "attested_role": actor_role,
+                "reason": reason_clean,
+                "label": f"attested by {actor_name}, no document evidence",
+                "requires_admin_approval": is_comp,
+                "compliance_topics": topics,
+            }
+
     commitments = (
         inspect_commitments(text_to_verify, active_passages, llm_client=llm, org_id=org_id)
         if text_to_verify
@@ -101,6 +126,7 @@ def run_verification_and_persist(
         claims=claims,
         commitment_flags=commitments,
         auditor_verdict=auditor_res["verdict"],
+        compliance_attestation_requires_admin=bool(attestation_info.get("requires_admin_approval")),
     )
 
     final_status = base_status
@@ -184,6 +210,7 @@ def run_verification_and_persist(
                 auditor_verdict = %s,
                 auditor_findings = %s::jsonb,
                 commitment_flags = %s::jsonb,
+                attestation_info = %s::jsonb,
                 updated_at = NOW()
             WHERE id = %s AND org_id = %s
             """,
@@ -196,6 +223,7 @@ def run_verification_and_persist(
                 auditor_res["verdict"],
                 json.dumps(auditor_res),
                 json.dumps(commitments),
+                json.dumps(attestation_info),
                 answer_id,
                 org_id,
             ),
@@ -214,6 +242,7 @@ def run_verification_and_persist(
                 auditor_verdict = %s,
                 auditor_findings = %s::jsonb,
                 commitment_flags = %s::jsonb,
+                attestation_info = '{}'::jsonb,
                 reused_from_answer_id = COALESCE(%s, reused_from_answer_id),
                 model_info = %s::jsonb,
                 updated_at = NOW()
@@ -261,10 +290,20 @@ def run_verification_and_persist(
                     "claim_count": len(claims),
                     "commitment_count": len(commitments),
                     "model_info": model_info,
+                    "attestation_info": attestation_info,
                 }
             ),
         ),
     )
+
+    if attestation_info.get("attested"):
+        cur.execute(
+            """
+            INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
+            VALUES (%s, 'answer', %s, 'HUMAN_ATTESTED', %s, %s, %s::jsonb)
+            """,
+            (org_id, answer_id, actor_name, actor_role, json.dumps(attestation_info)),
+        )
 
     if gap_task:
         cur.execute(
@@ -311,4 +350,5 @@ def run_verification_and_persist(
         "claims": claims,
         "commitments": commitments,
         "auditor": auditor_res,
+        "attestation_info": attestation_info,
     }

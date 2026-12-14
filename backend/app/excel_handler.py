@@ -232,10 +232,22 @@ def export_filled_excel(
         status = item.get("answer_status", "PENDING")
         validity = item.get("validity_status", "CURRENT")
 
+        att = item.get("attestation_info") or {}
+        att_label = (
+            att.get("label") or f"attested by {att.get('attested_by', 'Reviewer')}, no document evidence"
+            if att.get("attested")
+            else ""
+        )
+        cit_text = item.get("citations_summary") or ""
+        if att_label:
+            cit_text = f"{cit_text}; {att_label}".strip("; ") if cit_text else att_label
+
         if status == "APPROVED":
             final_text = item.get("edited_text") or item.get("draft_text") or ""
             if validity != "CURRENT":
                 final_text = f"[STALE — {validity}] {final_text}"
+            if att_label and not item.get("citation_col") and not item.get("status_col"):
+                final_text = f"{final_text} [{att_label}]"
             exported_approved += 1
         elif status == "INSUFFICIENT_EVIDENCE":
             final_text = "INSUFFICIENT EVIDENCE — NO VERIFIED ANSWER"
@@ -252,14 +264,16 @@ def export_filled_excel(
             s_col_idx = column_index_from_string(item["status_col"])
             sr, sc = _resolve_merged_top_left(ws, row_idx, s_col_idx)
             status_label = f"{status} ({item.get('risk_level', 'MEDIUM')})"
+            if att_label:
+                status_label += f" | {att_label}"
             if validity != "CURRENT":
                 status_label += f" | {validity}"
             ws.cell(row=sr, column=sc).value = status_label
 
-        if item.get("citation_col") and item.get("citations_summary"):
+        if item.get("citation_col") and cit_text:
             c_col_idx = column_index_from_string(item["citation_col"])
             cr, cc = _resolve_merged_top_left(ws, row_idx, c_col_idx)
-            ws.cell(row=cr, column=cc).value = item["citations_summary"]
+            ws.cell(row=cr, column=cc).value = cit_text
 
     output_xlsx_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(str(output_xlsx_path))

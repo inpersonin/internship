@@ -60,6 +60,7 @@ const STATUS_MAP = {
   DRAFTED: { cls: 'bg-amber-950/90 text-amber-200 border-amber-700/70', label: 'Draft Ready' },
   MEDIUM: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'Medium Risk' },
   PARTIALLY_SUPPORTED: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'Partial Evidence' },
+  HUMAN_ATTESTED: { cls: 'bg-amber-950/90 text-amber-200 border-amber-600/80', label: 'Human Attested' },
   PASSED_WITH_CAVEATS: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'Passed w/ Caveats' },
   IN_PROGRESS: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'In Progress' },
   OPEN: { cls: 'bg-amber-950/90 text-amber-300 border-amber-700/70', label: 'Open' },

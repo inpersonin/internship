@@ -50,6 +50,8 @@ class PassageMetadataUpdate(BaseModel):
 class AnswerEditRequest(BaseModel):
     edited_text: str = Field(..., min_length=1)
     detail_mode: Optional[str] = Field(default=None, pattern="^(concise|detailed)$")
+    attest_without_evidence: bool = False
+    attestation_reason: Optional[str] = Field(default=None, max_length=1000)
 
 
 class AnswerReviewRequest(BaseModel):

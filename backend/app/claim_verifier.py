@@ -58,7 +58,27 @@ def decompose_into_atomic_claims(draft_text: str) -> list[str]:
             if len(c) >= 12:
                 claims.append(c)
 
+    # Never drop short non-empty assertions (e.g. "no", "yes", "AES-256") to 0 claims
+    if not claims and cleaned:
+        fallback = cleaned.rstrip(".,;").strip()
+        if fallback:
+            claims.append(fallback)
+
     return claims
+
+
+COMPLIANCE_TOPIC_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("certification", re.compile(r"\b(certif(?:ied|y|ication)|fedramp|iso\s*27\d+|iso|soc\s*[123]|hipaa|pci[-\s]*dss|gdpr|nist|csa\s*star|audit\s+report)\b", re.I)),
+    ("residency", re.compile(r"\b(residen(?:cy|t)|data\s*(?:location|region|localization|sovereignty)|hosted\s+(?:in|only|exclusively)|stored\s+(?:in|outside)|ap-south-1|mumbai|singapore|europe|eu-central)\b", re.I)),
+    ("sla", re.compile(r"\b(sla|uptime|99\.\d+%|breach\s*(?:notif|window|hours|sla)|rto|rpo|availability\s*guarantee)\b", re.I)),
+]
+
+
+def is_compliance_attestation(question_text: str, answer_text: str) -> tuple[bool, list[str]]:
+    """Return (True, topic_names) when an edit touches regulated compliance topics needing Admin approval."""
+    combined = f"{question_text or ''} {answer_text or ''}"
+    matched = [name for name, pat in COMPLIANCE_TOPIC_PATTERNS if pat.search(combined)]
+    return bool(matched), matched
 
 
 def _check_expiry_python(passage: dict, claim_text: str, today: date) -> tuple[bool, Optional[str]]:
@@ -189,8 +209,8 @@ def _judge_textual_support(
         for w in re.findall(r"[a-z0-9.-]{3,}", claim_text.lower())
         if w not in {"the", "and", "for", "with", "that", "are", "from", "our", "clouddesk", "have", "has", "all"}
     }
-    if not c_terms:
-        return "UNSUPPORTED", "Claim contains no verifiable factual terms."
+    if len(c_terms) < 2:
+        return "UNSUPPORTED", "Assertion is too brief or lacks verifiable factual specifics."
 
     combined = f"{best_passage.get('page_or_section', '')} {p_text}".lower()
     matched = [t for t in c_terms if t in combined]

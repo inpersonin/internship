@@ -14,9 +14,11 @@ def compute_risk_assessment(
     claims: list[dict],
     commitment_flags: list[dict],
     auditor_verdict: Optional[str] = None,
+    compliance_attestation_requires_admin: bool = False,
 ) -> dict:
     """Compute transparent 7 sub-scores, rule-based risk level, auto-approval block, and plain-language rationale."""
     claim_statuses = [c["status"] for c in claims]
+    has_attested = "HUMAN_ATTESTED" in claim_statuses
 
     # 1. Retrieval relevance (0..1)
     retrieval_score = round(float(top_similarity or 0.0), 3)
@@ -28,6 +30,8 @@ def compute_risk_assessment(
         evidence_support = "STRONG"
     elif any(s in ("UNSUPPORTED", "CONTRADICTED") for s in claim_statuses):
         evidence_support = "WEAK"
+    elif has_attested:
+        evidence_support = "HUMAN_ATTESTED"
     else:
         evidence_support = "PARTIAL"
 
@@ -86,6 +90,12 @@ def compute_risk_assessment(
         reasons.append("Claim overgeneralizes beyond the documented evidence scope.")
     if "UNSUPPORTED" in claim_statuses:
         reasons.append("One or more atomic claims lack supporting passage evidence.")
+    if not claims:
+        reasons.append("Answer contains zero verified factual claims.")
+    if has_attested:
+        reasons.append("Contains human-attested claim(s) without supporting document evidence.")
+    if compliance_attestation_requires_admin:
+        reasons.append("Attestation involves compliance topics (certifications, FedRAMP, ISO, SOC 2, residency, or SLA) and requires Admin approval.")
     if answer_status == "INSUFFICIENT_EVIDENCE":
         reasons.append("No verified evidence exists in the knowledge base; answer withheld.")
     if aud_status == "FAILED":
@@ -102,16 +112,19 @@ def compute_risk_assessment(
         risk_level = "CRITICAL"
     elif (
         answer_status == "INSUFFICIENT_EVIDENCE"
+        or not claims
         or "CONTRADICTED" in claim_statuses
         or "EXPIRED" in claim_statuses
         or "SCOPE_MISMATCH" in claim_statuses
         or "UNSUPPORTED" in claim_statuses
         or aud_status in ("FAILED", "INSUFFICIENT_EVIDENCE")
         or commitment_risk == "HIGH"
+        or compliance_attestation_requires_admin
     ):
         risk_level = "HIGH"
     elif (
-        "PARTIALLY_SUPPORTED" in claim_statuses
+        has_attested
+        or "PARTIALLY_SUPPORTED" in claim_statuses
         or aud_status == "PASSED_WITH_CAVEATS"
         or commitment_risk == "MEDIUM"
     ):

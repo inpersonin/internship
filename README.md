@@ -93,7 +93,8 @@ LLM_PROVIDER=mock AUDITOR_BACKEND=mock python smoke_e2e.py http://localhost:8000
 - **Background Jobs & Non-Blocking Edits (`backend/app/jobs.py`)**:
   - `POST /api/questionnaires/{id}/run`, `POST /api/documents`, `POST /api/documents/{id}/versions`, and `PATCH /api/answers/{id}` return HTTP `202` immediately.
   - Questionnaire runs execute via 3 worker threads + `RateLimiter` with short per-question transactions, cancel/resume/retry-failed, and `uq_jobs_active_run_per_org` DB uniqueness (`409` on concurrent active runs).
-  - Reviewer answer edits save `edited_text` immediately with status `VERIFYING`, block approval (`409`) while verifying, let reviewers navigate queue items freely, and surface verification errors with a **Retry Verification** control.
+  - Reviewer answer edits save `edited_text` immediately with status `VERIFYING`, run the exact same claim/firewall/auditor checks (including short edits like `"no"`), block approval (`409`) while verifying, let reviewers navigate queue items freely, and surface verification errors with a **Retry Verification** control.
+  - **Reviewer Attestation (`HUMAN_ATTESTED`)**: When an answer lacks KB evidence, checking **"Attest without document evidence"** with a required written reason marks unbacked claims `HUMAN_ATTESTED` (never `VERIFIED`), enforces risk at least `MEDIUM`, labels `"attested by <name>, no document evidence"` in UI/Excel/audit CSV, logs `HUMAN_ATTESTED` in `audit_log`, and requires **Admin** approval for compliance topics (certifications, FedRAMP, ISO, SOC 2, residency, SLA numbers). Without attestation or KB evidence, ungrounded factual edits remain blocked.
   - In-memory `_ORG_INDEX_CACHE` uses a `30s` TTL plus automatic cache invalidation if a referenced `passage_id` is absent (`ForeignKeyViolation` guard).
 
 ---

@@ -348,9 +348,33 @@ class _FakeCursor:
                 if a["org_id"] == org and a["questionnaire_doc_id"] == doc_id
             ]
         elif s.startswith("DELETE FROM claims"):
-            pass
+            aid, org = params
+            self.db.claims = {
+                cid: c for cid, c in self.db.claims.items()
+                if not (c["answer_id"] == aid and c["org_id"] == org)
+            }
         elif s.startswith("INSERT INTO claims"):
-            pass
+            cid, org, aid, idx, ctext, st, scope, rat, is_c, cdet = params
+            self.db.claims[cid] = {
+                "id": cid, "org_id": org, "answer_id": aid, "claim_index": idx,
+                "claim_text": ctext, "status": st, "applicable_scope": scope, "rationale": rat,
+            }
+        elif s.startswith("SELECT status FROM claims WHERE answer_id = %s AND org_id = %s"):
+            aid, org = params
+            self._results = [
+                {"status": c["status"]} for c in self.db.claims.values()
+                if c["answer_id"] == aid and c["org_id"] == org
+            ]
+        elif s.startswith("SELECT c.id::text AS claim_id"):
+            aid, org = params
+            self._results = [
+                {"claim_id": c["id"], "claim_text": c["claim_text"], "claim_status": c["status"]}
+                for c in self.db.claims.values()
+                if c["answer_id"] == aid and c["org_id"] == org
+            ]
+        elif s.startswith("INSERT INTO approvals"):
+            ap_id = str(uuid.uuid4())
+            self._results = [{"id": ap_id, "created_at": datetime.now(timezone.utc)}]
         elif s.startswith("INSERT INTO claim_evidence"):
             pass
         elif s.startswith("SELECT id::text AS id, question_text, detail_mode, sub_scores, model_info FROM answers"):
@@ -372,12 +396,21 @@ class _FakeCursor:
                 a["detail_mode"] = dmode
                 a["answer_status"] = "VERIFYING"
         elif s.startswith("UPDATE answers SET edited_text = %s, answer_status = %s"):
-            edited, status, risk_level, _sub, _rexp, _av, _af, _cf, aid, org = params
+            import json as _json
+            edited, status, risk_level, _sub, _rexp, av, _af, cf_json, att_json, aid, org = params
             a = self.db.answers.get(aid)
             if a and a["org_id"] == org:
                 a["edited_text"] = edited
                 a["answer_status"] = status
                 a["risk_level"] = risk_level
+                a["auditor_verdict"] = av
+                a["commitment_flags"] = _json.loads(cf_json)
+                a["attestation_info"] = _json.loads(att_json)
+        elif s.startswith("UPDATE answers SET answer_status = %s, updated_at = NOW() WHERE id = %s AND org_id = %s"):
+            st, aid, org = params
+            a = self.db.answers.get(aid)
+            if a and a["org_id"] == org:
+                a["answer_status"] = st
         elif s.startswith("UPDATE answers SET answer_status = 'NEEDS_REVIEW'") and "WHERE id = %s" in s:
             aid, org = params
             a = self.db.answers.get(aid)
@@ -915,6 +948,175 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
             out = reset_demo_workspace(ctx=demo_admin)
             self.assertEqual(out["status"], "reset")
             spy.assert_called_once()
+
+    def test_12_short_human_edit_no_checked_like_draft_and_stays_blocked(self):
+        from app.claim_verifier import decompose_into_atomic_claims
+        # Short denial "no" must NOT decompose to 0 claims
+        self.assertEqual(decompose_into_atomic_claims("no"), ["no"])
+
+        q_doc = str(uuid.uuid4())
+        aid = str(uuid.uuid4())
+        self.db.answers[aid] = {
+            "id": aid, "org_id": "org-a", "questionnaire_doc_id": q_doc,
+            "question_index": 2, "question_text": "Do you rotate database keys quarterly?",
+            "answer_status": "NEEDS_REVIEW", "risk_level": "MEDIUM",
+            "detail_mode": "concise", "sub_scores": {"retrieval_relevance": 0.6},
+            "model_info": {}, "commitment_flags": [], "attestation_info": {},
+        }
+        rev_ctx = RequestContext(
+            user_id=self.rev_id, org_id="org-a", role="reviewer", user_name="Bob Reviewer", email="rev@orga.io"
+        )
+        with patch("app.main.get_conn", return_value=self.db), \
+             patch("app.jobs.get_conn", return_value=self.db), \
+             patch("app.pipeline.get_conn", return_value=self.db), \
+             patch("app.jobs.load_active_org_passages", return_value=[]):
+            res = edit_answer(aid, AnswerEditRequest(edited_text="no"), ctx=rev_ctx)
+            for _ in range(80):
+                if self.db.jobs[res["job_id"]]["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(self.db.jobs[res["job_id"]]["status"], "done")
+            ans = self.db.answers[aid]
+            # Must NOT be LOW or PASSED; must be UNSUPPORTED / HIGH / FAILED and block reviewer approve
+            self.assertEqual(ans["risk_level"], "HIGH")
+            self.assertEqual(ans["auditor_verdict"], "FAILED")
+            ans_claims = [c for c in self.db.claims.values() if c["answer_id"] == aid]
+            self.assertEqual(len(ans_claims), 1)
+            self.assertEqual(ans_claims[0]["status"], "UNSUPPORTED")
+
+            with self.assertRaises(HTTPException) as ap_ctx:
+                review_answer(aid, AnswerReviewRequest(decision="APPROVED"), ctx=rev_ctx)
+            self.assertEqual(ap_ctx.exception.status_code, 403)
+
+    def test_13_human_attestation_workflow_compliance_gate_audit_and_exports(self):
+        from pathlib import Path
+        import tempfile
+        import openpyxl
+        from app.excel_handler import export_filled_excel
+
+        rev_ctx = RequestContext(
+            user_id=self.rev_id, org_id="org-a", role="reviewer", user_name="Bob Reviewer", email="rev@orga.io"
+        )
+        admin_ctx = RequestContext(
+            user_id=self.admin_id, org_id="org-a", role="admin", user_name="Alice Admin", email="admin@orga.io"
+        )
+
+        # 1. Missing written reason rejected (400)
+        aid = str(uuid.uuid4())
+        q_doc = str(uuid.uuid4())
+        self.db.answers[aid] = {
+            "id": aid, "org_id": "org-a", "questionnaire_doc_id": q_doc,
+            "question_index": 3, "question_text": "Do engineers complete phishing training annually?",
+            "answer_status": "INSUFFICIENT_EVIDENCE", "risk_level": "HIGH",
+            "detail_mode": "concise", "sub_scores": {"retrieval_relevance": 0.2},
+            "model_info": {}, "commitment_flags": [], "attestation_info": {},
+        }
+        with patch("app.main.get_conn", return_value=self.db):
+            with self.assertRaises(HTTPException) as bad_att:
+                edit_answer(
+                    aid,
+                    AnswerEditRequest(edited_text="Yes, engineers complete phishing training annually.", attest_without_evidence=True, attestation_reason="  "),
+                    ctx=rev_ctx,
+                )
+            self.assertEqual(bad_att.exception.status_code, 400)
+
+        # 2. Valid non-compliance attestation -> HUMAN_ATTESTED (never VERIFIED), risk >= MEDIUM, Reviewer can approve
+        with patch("app.main.get_conn", return_value=self.db), \
+             patch("app.jobs.get_conn", return_value=self.db), \
+             patch("app.pipeline.get_conn", return_value=self.db), \
+             patch("app.jobs.load_active_org_passages", return_value=[]):
+            res = edit_answer(
+                aid,
+                AnswerEditRequest(
+                    edited_text="All engineers complete security awareness training every year.",
+                    attest_without_evidence=True,
+                    attestation_reason="Confirmed with HR People Ops LMS dashboard.",
+                ),
+                ctx=rev_ctx,
+            )
+            for _ in range(80):
+                if self.db.jobs[res["job_id"]]["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+
+            ans = self.db.answers[aid]
+            self.assertEqual(ans["risk_level"], "MEDIUM")
+            self.assertEqual(ans["auditor_verdict"], "PASSED_WITH_CAVEATS")
+            self.assertTrue(ans["attestation_info"]["attested"])
+            self.assertFalse(ans["attestation_info"]["requires_admin_approval"])
+            self.assertEqual(ans["attestation_info"]["label"], "attested by Bob Reviewer, no document evidence")
+            ans_claims = [c for c in self.db.claims.values() if c["answer_id"] == aid]
+            self.assertTrue(all(c["status"] == "HUMAN_ATTESTED" for c in ans_claims))
+            self.assertTrue(any("HUMAN_ATTESTED" in str(ev["params"]) for ev in self.db.audit_log))
+
+            approved = review_answer(aid, AnswerReviewRequest(decision="APPROVED"), ctx=rev_ctx)
+            self.assertEqual(approved["answer_status"], "APPROVED")
+
+            # Excel export includes exact attestation label
+            with tempfile.TemporaryDirectory() as tmp:
+                in_p = Path(tmp) / "in.xlsx"
+                out_p = Path(tmp) / "out.xlsx"
+                wb = openpyxl.Workbook()
+                ws = wb.active
+                ws.title = "S1"
+                ws.append(["Question", "Answer", "Status", "Citations"])
+                ws.append(["Phishing training?", "", "", ""])
+                wb.save(in_p)
+
+                export_filled_excel(
+                    in_p, out_p,
+                    [{
+                        "sheet_name": "S1", "row_index": 2,
+                        "answer_col": "B", "status_col": "C", "citation_col": "D",
+                        "draft_text": None, "edited_text": ans["edited_text"],
+                        "answer_status": "APPROVED", "validity_status": "CURRENT",
+                        "risk_level": "MEDIUM", "attestation_info": ans["attestation_info"],
+                        "citations_summary": "",
+                    }],
+                )
+                wb2 = openpyxl.load_workbook(out_p)
+                ws2 = wb2["S1"]
+                self.assertIn("attested by Bob Reviewer, no document evidence", ws2["D2"].value)
+                self.assertIn("attested by Bob Reviewer, no document evidence", ws2["C2"].value)
+
+        # 3. Compliance-topic attestation (residency / ISO / FedRAMP / SOC 2 / SLA) -> Reviewer 403, Admin OK
+        comp_id = str(uuid.uuid4())
+        self.db.answers[comp_id] = {
+            "id": comp_id, "org_id": "org-a", "questionnaire_doc_id": q_doc,
+            "question_index": 9, "question_text": "What data residency controls apply to EU tenant logs?",
+            "answer_status": "INSUFFICIENT_EVIDENCE", "risk_level": "HIGH",
+            "detail_mode": "concise", "sub_scores": {"retrieval_relevance": 0.1},
+            "model_info": {}, "commitment_flags": [], "attestation_info": {},
+        }
+        with patch("app.main.get_conn", return_value=self.db), \
+             patch("app.jobs.get_conn", return_value=self.db), \
+             patch("app.pipeline.get_conn", return_value=self.db), \
+             patch("app.jobs.load_active_org_passages", return_value=[]):
+            res2 = edit_answer(
+                comp_id,
+                AnswerEditRequest(
+                    edited_text="Tenant logs follow regional separation policies.",
+                    attest_without_evidence=True,
+                    attestation_reason="Verbal confirmation from Infrastructure Lead pending architecture addendum.",
+                ),
+                ctx=rev_ctx,
+            )
+            for _ in range(80):
+                if self.db.jobs[res2["job_id"]]["status"] in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+
+            comp_ans = self.db.answers[comp_id]
+            self.assertEqual(comp_ans["risk_level"], "HIGH")
+            self.assertTrue(comp_ans["attestation_info"]["requires_admin_approval"])
+
+            with self.assertRaises(HTTPException) as rev_block:
+                review_answer(comp_id, AnswerReviewRequest(decision="APPROVED"), ctx=rev_ctx)
+            self.assertEqual(rev_block.exception.status_code, 403)
+
+            adm_ok = review_answer(comp_id, AnswerReviewRequest(decision="APPROVED"), ctx=admin_ctx)
+            self.assertEqual(adm_ok["answer_status"], "APPROVED")
 
 
 if __name__ == "__main__":

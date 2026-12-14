@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS answers (
     auditor_findings JSONB NOT NULL DEFAULT '{}'::jsonb,
     commitment_flags JSONB NOT NULL DEFAULT '[]'::jsonb,
     consistency_flags JSONB NOT NULL DEFAULT '[]'::jsonb,
+    attestation_info JSONB NOT NULL DEFAULT '{}'::jsonb,
     reused_from_answer_id UUID NULL REFERENCES answers(id) ON DELETE SET NULL,
     model_info JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -122,7 +123,7 @@ CREATE TABLE IF NOT EXISTS claims (
     status TEXT NOT NULL DEFAULT 'UNSUPPORTED'
         CHECK (status IN (
             'VERIFIED', 'PARTIALLY_SUPPORTED', 'UNSUPPORTED',
-            'CONTRADICTED', 'EXPIRED', 'SCOPE_MISMATCH'
+            'CONTRADICTED', 'EXPIRED', 'SCOPE_MISMATCH', 'HUMAN_ATTESTED'
         )),
     applicable_scope TEXT NULL,
     rationale TEXT NULL,

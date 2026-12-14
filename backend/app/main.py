@@ -1239,6 +1239,14 @@ def edit_answer(
     body: AnswerEditRequest,
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
+    if body.attest_without_evidence and (
+        not body.attestation_reason or len(body.attestation_reason.strip()) < 5
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="A written attestation reason (at least 5 characters) is required when attesting without document evidence.",
+        )
+
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1276,7 +1284,14 @@ def edit_answer(
                     answer_id,
                     ctx.user_name,
                     ctx.role,
-                    json.dumps({"status": "VERIFYING", "edited_length": len(body.edited_text)}),
+                    json.dumps(
+                        {
+                            "status": "VERIFYING",
+                            "edited_length": len(body.edited_text),
+                            "attest_without_evidence": body.attest_without_evidence,
+                            "attestation_reason": (body.attestation_reason or "").strip() or None,
+                        }
+                    ),
                 ),
             )
 
@@ -1292,11 +1307,14 @@ def edit_answer(
         model_info=row["model_info"] or {},
         actor_name=ctx.user_name,
         actor_role=ctx.role,
+        attest_without_evidence=body.attest_without_evidence,
+        attestation_reason=body.attestation_reason,
     )
     return {
         "answer_id": answer_id,
         "answer_status": "VERIFYING",
         "edited_text": body.edited_text,
+        "attest_without_evidence": body.attest_without_evidence,
         "job_id": job["id"],
         "job": job,
     }
@@ -1321,6 +1339,8 @@ def review_answer(
             approved_text = (ans["edited_text"] or ans["draft_text"] or "").strip()
             flags = ans["commitment_flags"] or []
             has_critical_commitment = any(f.get("risk_class") == "CRITICAL" for f in flags)
+            att = ans.get("attestation_info") or {}
+            requires_admin_att = bool(att.get("attested") and att.get("requires_admin_approval"))
             is_blocked = ans["risk_level"] in ("HIGH", "CRITICAL") or ans["answer_status"] == "INSUFFICIENT_EVIDENCE"
 
             was_override = False
@@ -1343,23 +1363,41 @@ def review_answer(
                             "Edit the answer to remove the unverified or expanded commitment first."
                         ),
                     )
+                if requires_admin_att and ctx.role != "admin":
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Compliance-topic human attestations (certifications, FedRAMP, ISO, SOC 2, residency, SLA) require Admin approval.",
+                    )
                 if is_blocked:
-                    if not body.override_blocked:
-                        raise HTTPException(
-                            status_code=403,
-                            detail="Answer is blocked due to HIGH risk. Resolve issues or request an Admin override with rationale.",
-                        )
-                    if ctx.role != "admin":
-                        raise HTTPException(
-                            status_code=403,
-                            detail="Only an Admin can override a HIGH-risk block.",
-                        )
-                    if not (body.override_reason and body.override_reason.strip()):
-                        raise HTTPException(
-                            status_code=400,
-                            detail="An explicit override_reason is required to log an Admin override.",
-                        )
-                    was_override = True
+                    # Check if any hard factual claim failure remains (beyond compliance attestation)
+                    cur.execute(
+                        "SELECT status FROM claims WHERE answer_id = %s AND org_id = %s",
+                        (answer_id, ctx.org_id),
+                    )
+                    c_statuses = [r["status"] for r in cur.fetchall()]
+                    has_hard_fail = any(
+                        s in ("UNSUPPORTED", "CONTRADICTED", "EXPIRED", "SCOPE_MISMATCH")
+                        for s in c_statuses
+                    ) or (not c_statuses)
+                    if requires_admin_att and not has_hard_fail and ctx.role == "admin":
+                        was_override = bool(body.override_blocked)
+                    else:
+                        if not body.override_blocked:
+                            raise HTTPException(
+                                status_code=403,
+                                detail="Answer is blocked due to HIGH risk. Resolve issues or request an Admin override with rationale.",
+                            )
+                        if ctx.role != "admin":
+                            raise HTTPException(
+                                status_code=403,
+                                detail="Only an Admin can override a HIGH-risk block.",
+                            )
+                        if not (body.override_reason and body.override_reason.strip()):
+                            raise HTTPException(
+                                status_code=400,
+                                detail="An explicit override_reason is required to log an Admin override.",
+                            )
+                        was_override = True
 
             cur.execute(
                 """
@@ -2120,6 +2158,7 @@ def export_questionnaire_excel(
                 SELECT
                     a.sheet_name, a.row_index, a.answer_col, a.status_col, a.citation_col,
                     a.draft_text, a.edited_text, a.answer_status, a.validity_status, a.risk_level,
+                    a.attestation_info,
                     COALESCE(
                         (
                             SELECT string_agg(DISTINCT d2.title || ' (' || p2.page_or_section || ')', '; ')
@@ -2171,6 +2210,7 @@ def export_audit_csv(
                 SELECT
                     a.question_index, a.question_text, a.answer_status, a.validity_status,
                     a.risk_level, a.auditor_verdict, a.draft_text, a.edited_text,
+                    a.attestation_info,
                     c.claim_text, c.status AS claim_status,
                     d.title AS evidence_doc, p.page_or_section,
                     ce.evidence_date, ce.expiry_date,
@@ -2202,19 +2242,28 @@ def export_audit_csv(
         [
             "Question #", "Question", "Answer Status", "Validity Status", "Risk Level",
             "Auditor Verdict", "Final Answer", "Claim", "Claim Status", "Evidence Document",
-            "Page / Section", "Evidence Date", "Expiry Date", "Approver", "Approver Role",
-            "Admin Override", "Override Reason", "Approved At",
+            "Page / Section", "Evidence Date", "Expiry Date", "Attestation",
+            "Approver", "Approver Role", "Admin Override", "Override Reason", "Approved At",
         ]
     )
     for r in rows:
         final_ans = r["edited_text"] or r["draft_text"] or ""
+        att = r.get("attestation_info") or {}
+        att_col = ""
+        ev_doc = r["evidence_doc"] or ""
+        if att.get("attested"):
+            att_label = att.get("label") or f"attested by {att.get('attested_by', 'Reviewer')}, no document evidence"
+            att_col = f"{att_label} (Reason: {att.get('reason', '')})"
+            if r["claim_status"] == "HUMAN_ATTESTED" and not ev_doc:
+                ev_doc = att_label
         writer.writerow(
             [
                 r["question_index"], r["question_text"], r["answer_status"], r["validity_status"],
                 r["risk_level"], r["auditor_verdict"], final_ans, r["claim_text"] or "",
-                r["claim_status"] or "", r["evidence_doc"] or "", r["page_or_section"] or "",
-                r["evidence_date"] or "", r["expiry_date"] or "", r["approver_name"] or "",
-                r["approver_role"] or "", r["was_override"] if r["approver_name"] else "",
+                r["claim_status"] or "", ev_doc, r["page_or_section"] or "",
+                r["evidence_date"] or "", r["expiry_date"] or "", att_col,
+                r["approver_name"] or "", r["approver_role"] or "",
+                r["was_override"] if r["approver_name"] else "",
                 r["override_reason"] or "", r["approved_at"] or "",
             ]
         )

@@ -126,12 +126,16 @@ def init_schema() -> None:
                         (SELECT COUNT(*) FROM information_schema.columns
                          WHERE table_schema = 'public'
                            AND ((table_name = 'document_versions' AND column_name = 'file_bytes')
-                                OR (table_name = 'documents' AND column_name = 'status'))) AS col_cnt,
+                                OR (table_name = 'documents' AND column_name = 'status')
+                                OR (table_name = 'answers' AND column_name = 'attestation_info'))) AS col_cnt,
                         (SELECT COUNT(*) FROM pg_indexes
                          WHERE schemaname = 'public' AND indexname = 'uq_jobs_active_run_per_org') AS idx_cnt,
                         (SELECT COUNT(*) FROM pg_constraint
                          WHERE conname = 'answers_answer_status_check'
                            AND pg_get_constraintdef(oid) LIKE '%%VERIFYING%%') AS ans_chk_cnt,
+                        (SELECT COUNT(*) FROM pg_constraint
+                         WHERE conname = 'claims_status_check'
+                           AND pg_get_constraintdef(oid) LIKE '%%HUMAN_ATTESTED%%') AS claim_chk_cnt,
                         (SELECT COUNT(*) FROM pg_constraint
                          WHERE conname = 'jobs_kind_check'
                            AND pg_get_constraintdef(oid) LIKE '%%verify_answer%%') AS job_chk_cnt
@@ -140,9 +144,10 @@ def init_schema() -> None:
                 chk = cur.fetchone()
                 if (
                     chk
-                    and chk["col_cnt"] == 2
+                    and chk["col_cnt"] == 3
                     and chk["idx_cnt"] == 1
                     and chk["ans_chk_cnt"] == 1
+                    and chk["claim_chk_cnt"] == 1
                     and chk["job_chk_cnt"] == 1
                 ):
                     return
@@ -161,6 +166,9 @@ def _apply_incremental_migrations(cur) -> None:
     cur.execute(
         "ALTER TABLE documents ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'"
     )
+    cur.execute(
+        "ALTER TABLE answers ADD COLUMN IF NOT EXISTS attestation_info JSONB NOT NULL DEFAULT '{}'::jsonb"
+    )
     cur.execute("ALTER TABLE answers DROP CONSTRAINT IF EXISTS answers_answer_status_check")
     cur.execute(
         """
@@ -168,6 +176,16 @@ def _apply_incremental_migrations(cur) -> None:
         CHECK (answer_status IN (
             'PENDING', 'DRAFTED', 'VERIFYING', 'INSUFFICIENT_EVIDENCE',
             'NEEDS_REVIEW', 'APPROVED', 'REJECTED'
+        ))
+        """
+    )
+    cur.execute("ALTER TABLE claims DROP CONSTRAINT IF EXISTS claims_status_check")
+    cur.execute(
+        """
+        ALTER TABLE claims ADD CONSTRAINT claims_status_check
+        CHECK (status IN (
+            'VERIFIED', 'PARTIALLY_SUPPORTED', 'UNSUPPORTED',
+            'CONTRADICTED', 'EXPIRED', 'SCOPE_MISMATCH', 'HUMAN_ATTESTED'
         ))
         """
     )

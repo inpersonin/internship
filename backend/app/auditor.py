@@ -62,6 +62,16 @@ def _deterministic_adversarial_audit(
             "suggested_correction": "Keep flagged as INSUFFICIENT_EVIDENCE and assign an evidence-gap task.",
         }
 
+    if not claims:
+        return {
+            "verdict": "FAILED",
+            "challenge": "Answer contains zero verifiable factual claims.",
+            "evidence_examined": evidence_examined,
+            "missing_info": f"Complete factual response grounded in KB evidence for: '{question_text}'.",
+            "severity": "HIGH",
+            "suggested_correction": "Replace with specific, evidence-grounded claims or use explicit human attestation.",
+        }
+
     d_low = draft_text.lower()
     challenges: list[str] = []
     missing: list[str] = []
@@ -128,7 +138,11 @@ def _deterministic_adversarial_audit(
             verdict = "PASSED_WITH_CAVEATS"
             severity = "MEDIUM"
 
-    # 5. Partially supported claims -> caveats
+    # 5. Partially supported or human-attested claims -> caveats (never clean PASSED)
+    if verdict == "PASSED" and any(c["status"] == "HUMAN_ATTESTED" for c in claims):
+        challenges.append("Contains human-attested claims without backing document evidence.")
+        verdict = "PASSED_WITH_CAVEATS"
+        severity = "MEDIUM"
     if verdict == "PASSED" and any(c["status"] == "PARTIALLY_SUPPORTED" for c in claims):
         challenges.append("One or more claims are only partially supported by retrieved passages.")
         verdict = "PASSED_WITH_CAVEATS"

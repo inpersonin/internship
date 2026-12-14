@@ -723,6 +723,8 @@ def enqueue_verify_answer_job(
     model_info: dict,
     actor_name: str,
     actor_role: str,
+    attest_without_evidence: bool = False,
+    attestation_reason: Optional[str] = None,
     verify_hook: Optional[Callable[[], None]] = None,
 ) -> dict:
     """Persist an answer edit immediately in caller transaction; run verification async."""
@@ -781,6 +783,8 @@ def enqueue_verify_answer_job(
                         detail_mode=detail_mode,
                         model_info=model_info,
                         is_human_edit=True,
+                        attest_without_evidence=attest_without_evidence,
+                        attestation_reason=attestation_reason,
                     )
                     cur.execute(
                         """
@@ -795,6 +799,7 @@ def enqueue_verify_answer_job(
                                 {
                                     "answer_status": ver_res["status"],
                                     "risk_level": ver_res["risk"]["risk_level"],
+                                    "attestation_info": ver_res.get("attestation_info") or {},
                                 }
                             ),
                             job_id,
