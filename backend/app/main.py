@@ -1,42 +1,70 @@
-"""ProofGuard AI — FastAPI application (Phase 4: auditor, change impact, consistency, reuse, tasks, audit, CSV report)."""
+"""ProofGuard AI — FastAPI application (Real Auth, Background Jobs, Slim Paginated APIs)."""
 
 import csv
 import io
 import json
-import uuid
 from pathlib import Path
 from typing import Optional
+import uuid
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from app.auditor import audit_answer
-from app.change_impact import diff_document_passages, simulate_what_if_change
-from app.claim_verifier import verify_answer_claims
-from app.commitment_firewall import inspect_commitments
+from app.auth import (
+    clear_login_failures,
+    create_access_token,
+    hash_password,
+    invalidate_user_cache,
+    is_login_rate_limited,
+    record_login_failure,
+    seed_default_users,
+    verify_password,
+)
+from app.change_impact import simulate_what_if_change
 from app.config import settings
-from app.consistency import check_cross_answer_consistency
 from app.db import check_db_health, get_conn, init_schema
 from app.drafter import draft_answer_for_question
-from app.embeddings import cosine_top_k, embed_query, embed_texts, get_cached_org_passages, invalidate_org_cache
+from app.embeddings import (
+    cosine_top_k,
+    embed_query,
+    embed_texts,
+    get_cached_org_passages,
+    get_embedding_status,
+    invalidate_org_cache,
+    start_embedding_warmup,
+)
 from app.excel_handler import (
     export_filled_excel,
     parse_csv_questionnaire,
     parse_excel_questionnaire,
 )
-from app.llm_client import LLMClient, make_postgres_cache_hooks
+from app.jobs import (
+    enqueue_document_job,
+    enqueue_questionnaire_job,
+    mark_orphaned_jobs_failed,
+    request_job_cancel,
+)
 from app.models import (
     AnswerEditRequest,
     AnswerReviewRequest,
+    CreateUserRequest,
     DocumentMetadataUpdate,
     HealthResponse,
+    LoginRequest,
     PassageMetadataUpdate,
+    TaskCreateRequest,
     TaskUpdateRequest,
+    UpdateUserRequest,
     WhatIfRequest,
 )
 from app.parsers import parse_knowledge_document
-from app.risk_engine import compute_risk_assessment
+from app.pipeline import (
+    load_active_org_passages,
+    make_llm_client,
+    run_verification_and_persist,
+)
 from app.security import (
     RequestContext,
     get_request_context,
@@ -48,11 +76,12 @@ app = FastAPI(
     title="ProofGuard AI",
     description=(
         "Evidence-first RFP & Security Questionnaire Autofill Agent. "
-        "Note: X-Role is a demo role switch, not real authentication."
+        "Authenticated with scrypt password hashes and HMAC-SHA256 Bearer tokens."
     ),
-    version="0.4.0",
+    version="1.0.0",
 )
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
@@ -62,50 +91,14 @@ app.add_middleware(
 )
 
 
-def _load_active_org_passages(org_id: str) -> list[dict]:
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT
-                    p.id::text AS id,
-                    p.document_version_id::text AS document_version_id,
-                    d.id::text AS document_id,
-                    d.title AS doc_title,
-                    d.category AS doc_category,
-                    p.page_or_section,
-                    p.text,
-                    p.text_hash,
-                    p.embedding,
-                    p.scope_tag,
-                    p.evidence_date,
-                    p.expiry_date,
-                    p.validity_period,
-                    p.contains_injection_warning
-                FROM passages p
-                JOIN document_versions dv ON dv.id = p.document_version_id
-                JOIN documents d ON d.id = dv.document_id
-                WHERE p.org_id = %s
-                  AND p.is_active = TRUE
-                  AND dv.status = 'active'
-                  AND d.doc_kind = 'knowledge_base'
-                ORDER BY d.created_at ASC, p.passage_index ASC
-                """,
-                (org_id,),
-            )
-            return cur.fetchall()
-
-
-def _make_llm_client() -> LLMClient:
-    getter, setter = make_postgres_cache_hooks(get_conn)
-    return LLMClient(cache_getter=getter, cache_setter=setter)
-
-
 @app.on_event("startup")
 def on_startup() -> None:
     ok, _ = check_db_health()
     if ok:
         init_schema()
+        mark_orphaned_jobs_failed()
+        seed_default_users(get_conn)
+    start_embedding_warmup()
 
 
 @app.get("/api/health", response_model=HealthResponse)
@@ -114,8 +107,197 @@ def health() -> HealthResponse:
     return HealthResponse(
         status="ok" if ok else "degraded",
         database=msg,
+        embedding_status=get_embedding_status(),
         models=settings.model_disclosure(),
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: Authentication & User Management
+# ---------------------------------------------------------------------------
+
+
+@app.post("/api/auth/login")
+def login(body: LoginRequest, request: Request) -> dict:
+    client_ip = request.client.host if request.client else "unknown"
+    email = body.email.strip().lower()
+    requested_role = body.role.strip().lower()
+
+    if is_login_rate_limited(client_ip, email):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed login attempts. Please wait a few minutes and try again.",
+        )
+
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id::text AS id, org_id, email, name, role, password_hash, is_active
+                FROM users
+                WHERE LOWER(email) = %s
+                """,
+                (email,),
+            )
+            user = cur.fetchone()
+
+    valid = (
+        user is not None
+        and bool(user["is_active"])
+        and user["role"] == requested_role
+        and verify_password(body.password, user["password_hash"])
+    )
+    if not valid:
+        record_login_failure(client_ip, email)
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+
+    clear_login_failures(client_ip, email)
+    token, expires_in = create_access_token(
+        user_id=user["id"],
+        org_id=user["org_id"],
+        role=user["role"],
+        user_name=user["name"],
+        email=user["email"],
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": expires_in,
+        "user": {
+            "id": user["id"],
+            "org_id": user["org_id"],
+            "email": user["email"],
+            "name": user["name"],
+            "role": user["role"],
+        },
+    }
+
+
+@app.get("/api/auth/me")
+def get_me(ctx: RequestContext = Depends(get_request_context)) -> dict:
+    return {
+        "id": ctx.user_id,
+        "org_id": ctx.org_id,
+        "email": ctx.email,
+        "name": ctx.user_name,
+        "role": ctx.role,
+    }
+
+
+@app.post("/api/auth/logout")
+def logout(ctx: RequestContext = Depends(get_request_context)) -> dict:
+    # Stateless HMAC token is discarded by the client; endpoint confirms session sign-out.
+    return {"status": "logged_out"}
+
+
+@app.get("/api/users")
+def list_users(ctx: RequestContext = Depends(get_request_context)) -> list[dict]:
+    require_admin(ctx)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id::text AS id, org_id, email, name, role, is_active, created_at, updated_at
+                FROM users
+                WHERE org_id = %s
+                ORDER BY created_at ASC
+                """,
+                (ctx.org_id,),
+            )
+            return cur.fetchall()
+
+
+@app.post("/api/users", status_code=201)
+def create_user(
+    body: CreateUserRequest,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    require_admin(ctx)
+    email = body.email.strip().lower()
+    pw_hash = hash_password(body.password)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM users WHERE LOWER(email) = %s", (email,))
+            if cur.fetchone():
+                raise HTTPException(status_code=409, detail="An account with this email already exists.")
+            cur.execute(
+                """
+                INSERT INTO users (org_id, email, name, role, password_hash, is_active)
+                VALUES (%s, %s, %s, %s, %s, TRUE)
+                RETURNING id::text AS id, org_id, email, name, role, is_active, created_at
+                """,
+                (ctx.org_id, email, body.name.strip(), body.role, pw_hash),
+            )
+            row = cur.fetchone()
+    return row
+
+
+@app.patch("/api/users/{user_id}")
+def update_user(
+    user_id: str,
+    body: UpdateUserRequest,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    require_admin(ctx)
+    if user_id == ctx.user_id and body.is_active is False:
+        raise HTTPException(status_code=400, detail="You cannot deactivate your own active admin session.")
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE users
+                SET is_active = COALESCE(%s, is_active),
+                    name = COALESCE(%s, name),
+                    updated_at = NOW()
+                WHERE id = %s AND org_id = %s
+                RETURNING id::text AS id, org_id, email, name, role, is_active, updated_at
+                """,
+                (body.is_active, body.name.strip() if body.name else None, user_id, ctx.org_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="User not found.")
+    invalidate_user_cache(user_id)
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Lightweight Summary & Merged Dashboard
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/summary")
+def get_summary(ctx: RequestContext = Depends(get_request_context)) -> dict:
+    """Lightweight counts for navigation badges + active jobs in 2 SQL queries."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    (SELECT COUNT(*) FROM answers WHERE org_id = %s AND answer_status IN ('NEEDS_REVIEW', 'INSUFFICIENT_EVIDENCE')) AS needs_review,
+                    (SELECT COUNT(*) FROM answers WHERE org_id = %s AND validity_status <> 'CURRENT') AS stale_answers,
+                    (SELECT COUNT(*) FROM claims WHERE org_id = %s AND status = 'UNSUPPORTED') AS unsupported_claims,
+                    (SELECT COUNT(*) FROM claims WHERE org_id = %s AND status = 'EXPIRED') AS expired_evidence,
+                    (SELECT COUNT(*) FROM claims WHERE org_id = %s AND is_commitment = TRUE) AS commitments,
+                    (SELECT COUNT(*) FROM tasks WHERE org_id = %s AND status <> 'RESOLVED') AS open_tasks,
+                    (SELECT COUNT(*) FROM tasks WHERE org_id = %s AND status <> 'RESOLVED' AND (assigned_owner IS NULL OR assigned_owner = '')) AS unassigned_tasks,
+                    (SELECT COUNT(*) FROM jobs WHERE org_id = %s AND status = 'failed') AS failed_jobs
+                """,
+                (ctx.org_id,) * 8,
+            )
+            counts = cur.fetchone()
+            cur.execute(
+                """
+                SELECT id::text AS id, kind, target_id::text AS target_id, status, total, done, failed, current_label
+                FROM jobs
+                WHERE org_id = %s AND status IN ('queued', 'running')
+                ORDER BY created_at DESC
+                LIMIT 5
+                """,
+                (ctx.org_id,),
+            )
+            active_jobs = cur.fetchall()
+    return {"counts": counts, "active_jobs": active_jobs}
 
 
 @app.get("/api/dashboard")
@@ -125,70 +307,217 @@ def get_dashboard(ctx: RequestContext = Depends(get_request_context)) -> dict:
             cur.execute(
                 """
                 SELECT
-                    COUNT(*) FILTER (WHERE answer_status IN ('DRAFTED', 'NEEDS_REVIEW', 'APPROVED')) AS questions_answered,
-                    COUNT(*) FILTER (WHERE answer_status = 'NEEDS_REVIEW') AS needs_review,
-                    COUNT(*) FILTER (WHERE answer_status = 'INSUFFICIENT_EVIDENCE') AS insufficient_evidence,
-                    COUNT(*) FILTER (WHERE validity_status <> 'CURRENT') AS answers_affected_by_changes,
-                    COUNT(*) FILTER (WHERE risk_level = 'LOW') AS risk_low,
-                    COUNT(*) FILTER (WHERE risk_level = 'MEDIUM') AS risk_medium,
-                    COUNT(*) FILTER (WHERE risk_level = 'HIGH') AS risk_high,
-                    COUNT(*) FILTER (WHERE risk_level = 'CRITICAL') AS risk_critical,
-                    COUNT(*) AS total_questions
-                FROM answers
-                WHERE org_id = %s
+                    a_stats.total_questions,
+                    a_stats.questions_answered,
+                    a_stats.approved_questions,
+                    a_stats.needs_review,
+                    a_stats.insufficient_evidence,
+                    a_stats.answers_affected_by_changes,
+                    a_stats.risk_low,
+                    a_stats.risk_medium,
+                    a_stats.risk_high,
+                    a_stats.risk_critical,
+                    c_stats.unsupported_claims,
+                    c_stats.expired_evidence,
+                    c_stats.high_risk_commitments,
+                    t_stats.pending_tasks,
+                    t_stats.unassigned_tasks,
+                    d_stats.kb_documents,
+                    j_stats.running_jobs,
+                    j_stats.failed_jobs
+                FROM (
+                    SELECT
+                        COUNT(*) FILTER (WHERE answer_status IN ('DRAFTED', 'NEEDS_REVIEW', 'APPROVED')) AS questions_answered,
+                        COUNT(*) FILTER (WHERE answer_status = 'APPROVED') AS approved_questions,
+                        COUNT(*) FILTER (WHERE answer_status = 'NEEDS_REVIEW') AS needs_review,
+                        COUNT(*) FILTER (WHERE answer_status = 'INSUFFICIENT_EVIDENCE') AS insufficient_evidence,
+                        COUNT(*) FILTER (WHERE validity_status <> 'CURRENT') AS answers_affected_by_changes,
+                        COUNT(*) FILTER (WHERE risk_level = 'LOW') AS risk_low,
+                        COUNT(*) FILTER (WHERE risk_level = 'MEDIUM') AS risk_medium,
+                        COUNT(*) FILTER (WHERE risk_level = 'HIGH') AS risk_high,
+                        COUNT(*) FILTER (WHERE risk_level = 'CRITICAL') AS risk_critical,
+                        COUNT(*) AS total_questions
+                    FROM answers WHERE org_id = %s
+                ) a_stats,
+                (
+                    SELECT
+                        COUNT(*) FILTER (WHERE status = 'UNSUPPORTED') AS unsupported_claims,
+                        COUNT(*) FILTER (WHERE status = 'EXPIRED') AS expired_evidence,
+                        COUNT(*) FILTER (WHERE is_commitment = TRUE) AS high_risk_commitments
+                    FROM claims WHERE org_id = %s
+                ) c_stats,
+                (
+                    SELECT
+                        COUNT(*) FILTER (WHERE status <> 'RESOLVED') AS pending_tasks,
+                        COUNT(*) FILTER (WHERE status <> 'RESOLVED' AND (assigned_owner IS NULL OR assigned_owner = '')) AS unassigned_tasks
+                    FROM tasks WHERE org_id = %s
+                ) t_stats,
+                (
+                    SELECT COUNT(*) AS kb_documents
+                    FROM documents WHERE org_id = %s AND doc_kind = 'knowledge_base'
+                ) d_stats,
+                (
+                    SELECT
+                        COUNT(*) FILTER (WHERE status IN ('queued', 'running')) AS running_jobs,
+                        COUNT(*) FILTER (WHERE status = 'failed') AS failed_jobs
+                    FROM jobs WHERE org_id = %s
+                ) j_stats
                 """,
-                (ctx.org_id,),
+                (ctx.org_id,) * 5,
             )
-            a_stats = cur.fetchone()
-
-            cur.execute(
-                """
-                SELECT
-                    COUNT(*) FILTER (WHERE status = 'UNSUPPORTED') AS unsupported_claims,
-                    COUNT(*) FILTER (WHERE status = 'EXPIRED') AS expired_evidence,
-                    COUNT(*) FILTER (WHERE is_commitment = TRUE) AS high_risk_commitments
-                FROM claims
-                WHERE org_id = %s
-                """,
-                (ctx.org_id,),
-            )
-            c_stats = cur.fetchone()
-
-            cur.execute(
-                "SELECT COUNT(*) AS pending_tasks FROM tasks WHERE org_id = %s AND status <> 'RESOLVED'",
-                (ctx.org_id,),
-            )
-            t_stats = cur.fetchone()
-
-            cur.execute(
-                "SELECT COUNT(*) AS kb_documents FROM documents WHERE org_id = %s AND doc_kind = 'knowledge_base'",
-                (ctx.org_id,),
-            )
-            d_stats = cur.fetchone()
+            stats = cur.fetchone()
 
     return {
         "org_id": ctx.org_id,
         "role": ctx.role,
         "metrics": {
-            "total_questions": a_stats["total_questions"],
-            "questions_answered": a_stats["questions_answered"],
-            "needs_review": a_stats["needs_review"],
-            "insufficient_evidence": a_stats["insufficient_evidence"],
-            "unsupported_claims": c_stats["unsupported_claims"],
-            "expired_evidence": c_stats["expired_evidence"],
-            "high_risk_commitments": c_stats["high_risk_commitments"],
-            "pending_tasks": t_stats["pending_tasks"],
-            "answers_affected_by_changes": a_stats["answers_affected_by_changes"],
-            "kb_documents": d_stats["kb_documents"],
+            "total_questions": stats["total_questions"],
+            "questions_answered": stats["questions_answered"],
+            "approved_questions": stats["approved_questions"],
+            "needs_review": stats["needs_review"],
+            "insufficient_evidence": stats["insufficient_evidence"],
+            "unsupported_claims": stats["unsupported_claims"],
+            "expired_evidence": stats["expired_evidence"],
+            "high_risk_commitments": stats["high_risk_commitments"],
+            "pending_tasks": stats["pending_tasks"],
+            "unassigned_tasks": stats["unassigned_tasks"],
+            "answers_affected_by_changes": stats["answers_affected_by_changes"],
+            "kb_documents": stats["kb_documents"],
+            "running_jobs": stats["running_jobs"],
+            "failed_jobs": stats["failed_jobs"],
             "risk_distribution": {
-                "LOW": a_stats["risk_low"],
-                "MEDIUM": a_stats["risk_medium"],
-                "HIGH": a_stats["risk_high"],
-                "CRITICAL": a_stats["risk_critical"],
+                "LOW": stats["risk_low"],
+                "MEDIUM": stats["risk_medium"],
+                "HIGH": stats["risk_high"],
+                "CRITICAL": stats["risk_critical"],
             },
         },
         "models": settings.model_disclosure(),
     }
+
+
+# ---------------------------------------------------------------------------
+# Background Jobs Endpoints
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/jobs")
+def list_jobs(
+    active: bool = Query(default=False),
+    limit: int = Query(default=20, ge=1, le=100),
+    ctx: RequestContext = Depends(get_request_context),
+) -> list[dict]:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            sql = """
+                SELECT id::text AS id, org_id, kind, target_id::text AS target_id,
+                       status, total, done, failed, current_label, counts, error,
+                       detail_mode, created_by, started_at, finished_at, updated_at
+                FROM jobs
+                WHERE org_id = %s
+            """
+            params: list = [ctx.org_id]
+            if active:
+                sql += " AND status IN ('queued', 'running')"
+            sql += " ORDER BY created_at DESC LIMIT %s"
+            params.append(limit)
+            cur.execute(sql, params)
+            return cur.fetchall()
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(
+    job_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id::text AS id, org_id, kind, target_id::text AS target_id,
+                       status, total, done, failed, current_label, counts, error,
+                       detail_mode, created_by, started_at, finished_at, updated_at
+                FROM jobs
+                WHERE id = %s AND org_id = %s
+                """,
+                (job_id, ctx.org_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Job not found.")
+            return row
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(
+    job_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    require_admin(ctx)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM jobs WHERE id = %s AND org_id = %s", (job_id, ctx.org_id))
+            if not cur.fetchone():
+                raise HTTPException(status_code=404, detail="Job not found.")
+    row = request_job_cancel(job_id)
+    return row or {"id": job_id, "status": "cancelled"}
+
+
+@app.post("/api/jobs/{job_id}/resume", status_code=202)
+def resume_job(
+    job_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    require_admin(ctx)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT target_id::text AS target_id, detail_mode FROM jobs WHERE id = %s AND org_id = %s AND kind = 'run_questionnaire'",
+                (job_id, ctx.org_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Questionnaire job not found.")
+    job = enqueue_questionnaire_job(
+        org_id=ctx.org_id,
+        doc_id=row["target_id"],
+        detail_mode=row["detail_mode"] or "concise",
+        actor_name=ctx.user_name,
+        actor_role=ctx.role,
+        resume_job_id=job_id,
+    )
+    return {"job_id": job["id"], "job": job}
+
+
+@app.post("/api/jobs/{job_id}/retry-failed", status_code=202)
+def retry_failed_job(
+    job_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    require_admin(ctx)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT target_id::text AS target_id, detail_mode FROM jobs WHERE id = %s AND org_id = %s AND kind = 'run_questionnaire'",
+                (job_id, ctx.org_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Questionnaire job not found.")
+    job = enqueue_questionnaire_job(
+        org_id=ctx.org_id,
+        doc_id=row["target_id"],
+        detail_mode=row["detail_mode"] or "concise",
+        actor_name=ctx.user_name,
+        actor_role=ctx.role,
+        retry_failed_job_id=job_id,
+    )
+    return {"job_id": job["id"], "job": job}
+
+
+# ---------------------------------------------------------------------------
+# Knowledge Documents (Async upload/re-upload + metadata)
+# ---------------------------------------------------------------------------
 
 
 @app.get("/api/documents")
@@ -198,11 +527,13 @@ def list_documents(ctx: RequestContext = Depends(get_request_context)) -> list[d
             cur.execute(
                 """
                 SELECT
-                    d.id, d.title, d.category, d.filename, d.created_at,
-                    dv.id AS version_id, dv.version_number, dv.status,
+                    d.id::text AS id, d.title, d.category, d.filename, d.status AS doc_status, d.created_at,
+                    dv.id::text AS version_id, COALESCE(dv.version_number, 1) AS version_number,
+                    COALESCE(dv.status, d.status) AS status,
                     dv.effective_date, dv.expiry_date, dv.validity_period, dv.scope_tag,
                     (SELECT COUNT(*) FROM passages p WHERE p.document_version_id = dv.id) AS passage_count,
-                    (SELECT COUNT(*) FROM passages p WHERE p.document_version_id = dv.id AND p.contains_injection_warning = TRUE) AS injection_warnings
+                    (SELECT COUNT(*) FROM passages p WHERE p.document_version_id = dv.id AND p.contains_injection_warning = TRUE) AS injection_warnings,
+                    (SELECT COUNT(*) FROM documents d2 WHERE d2.org_id = d.org_id AND d2.doc_kind = 'knowledge_base' AND d2.filename = d.filename) AS duplicate_count
                 FROM documents d
                 LEFT JOIN document_versions dv ON dv.id = d.current_version_id
                 WHERE d.org_id = %s AND d.doc_kind = 'knowledge_base'
@@ -213,7 +544,7 @@ def list_documents(ctx: RequestContext = Depends(get_request_context)) -> list[d
             return cur.fetchall()
 
 
-@app.post("/api/documents")
+@app.post("/api/documents", status_code=202)
 async def upload_knowledge_document(
     file: UploadFile = File(...),
     title: Optional[str] = Form(default=None),
@@ -232,16 +563,19 @@ async def upload_knowledge_document(
     dest_path = dest_dir / f"v1_{safe_name}"
     dest_path.write_bytes(content)
 
-    parsed = parse_knowledge_document(dest_path)
     doc_title = (title or Path(safe_name).stem.replace("_", " ").title()).strip()
-    vectors = embed_texts([f"{p.page_or_section}\n{p.text}" for p in parsed.passages])
 
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
+                "SELECT COUNT(*) AS cnt FROM documents WHERE org_id = %s AND doc_kind = 'knowledge_base' AND filename = %s",
+                (ctx.org_id, safe_name),
+            )
+            dup_count = cur.fetchone()["cnt"]
+            cur.execute(
                 """
-                INSERT INTO documents (id, org_id, doc_kind, title, category, filename, current_version_id)
-                VALUES (%s, %s, 'knowledge_base', %s, %s, %s, NULL)
+                INSERT INTO documents (id, org_id, doc_kind, title, category, filename, status, current_version_id)
+                VALUES (%s, %s, 'knowledge_base', %s, %s, %s, 'processing', NULL)
                 """,
                 (doc_id, ctx.org_id, doc_title, category, safe_name),
             )
@@ -249,97 +583,48 @@ async def upload_knowledge_document(
                 """
                 INSERT INTO document_versions (
                     id, org_id, document_id, version_number, file_path, file_hash,
-                    status, effective_date, expiry_date, validity_period, scope_tag, change_type
+                    status, change_type
                 )
-                VALUES (%s, %s, %s, 1, %s, %s, 'active', %s, %s, %s, %s, 'OBSERVED')
+                VALUES (%s, %s, %s, 1, %s, %s, 'processing', 'OBSERVED')
                 """,
-                (
-                    version_id,
-                    ctx.org_id,
-                    doc_id,
-                    str(dest_path),
-                    file_hash,
-                    parsed.effective_date,
-                    parsed.expiry_date,
-                    parsed.validity_period,
-                    parsed.scope_tag,
-                ),
+                (version_id, ctx.org_id, doc_id, str(dest_path), file_hash),
             )
             cur.execute(
                 "UPDATE documents SET current_version_id = %s WHERE id = %s AND org_id = %s",
                 (version_id, doc_id, ctx.org_id),
             )
-            for p, vec in zip(parsed.passages, vectors):
-                cur.execute(
-                    """
-                    INSERT INTO passages (
-                        org_id, document_version_id, passage_index, page_or_section,
-                        text, text_hash, embedding, scope_tag, evidence_date, expiry_date,
-                        validity_period, contains_injection_warning, is_active
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)
-                    """,
-                    (
-                        ctx.org_id,
-                        version_id,
-                        p.passage_index,
-                        p.page_or_section,
-                        p.text,
-                        p.text_hash,
-                        vec,
-                        p.scope_tag,
-                        p.evidence_date,
-                        p.expiry_date,
-                        p.validity_period,
-                        p.contains_injection_warning,
-                    ),
-                )
-            cur.execute(
-                """
-                INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
-                VALUES (%s, 'document', %s, 'DOCUMENT_UPLOADED', %s, %s, %s::jsonb)
-                """,
-                (
-                    ctx.org_id,
-                    doc_id,
-                    ctx.user_name,
-                    ctx.role,
-                    json.dumps(
-                        {
-                            "version_number": 1,
-                            "filename": safe_name,
-                            "passages": len(parsed.passages),
-                            "injection_warnings": sum(
-                                1 for p in parsed.passages if p.contains_injection_warning
-                            ),
-                        }
-                    ),
-                ),
-            )
 
-    invalidate_org_cache(ctx.org_id)
+    job = enqueue_document_job(
+        org_id=ctx.org_id,
+        doc_id=doc_id,
+        version_id=version_id,
+        dest_path=dest_path,
+        safe_name=safe_name,
+        file_hash=file_hash,
+        is_new_version=False,
+        old_version_id=None,
+        doc_title=doc_title,
+        new_ver_num=1,
+        actor_name=ctx.user_name,
+        actor_role=ctx.role,
+    )
     return {
         "document_id": doc_id,
         "version_id": version_id,
         "title": doc_title,
-        "passage_count": len(parsed.passages),
-        "effective_date": parsed.effective_date,
-        "expiry_date": parsed.expiry_date,
-        "validity_period": parsed.validity_period,
-        "scope_tag": parsed.scope_tag,
-        "injection_warnings": sum(1 for p in parsed.passages if p.contains_injection_warning),
+        "status": "processing",
+        "duplicate_warning": dup_count > 0,
+        "job_id": job["id"],
     }
 
 
-@app.post("/api/documents/{document_id}/versions")
+@app.post("/api/documents/{document_id}/versions", status_code=202)
 async def upload_new_document_version(
     document_id: str,
     file: UploadFile = File(...),
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
-    """Differentiator #3(a): Store new immutable version, diff passages, and flag dependent answers
-    as STALE_SOURCE_CHANGED without ever overwriting historical approvals.
-    """
+    """Differentiator #3(a): Queue new immutable version, diff passages, and flag stale answers."""
     require_admin(ctx)
     safe_name, content, file_hash = await read_and_validate_upload(
         file, settings.ALLOWED_KB_EXTENSIONS
@@ -349,211 +634,64 @@ async def upload_new_document_version(
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT d.id, d.title, d.current_version_id, dv.version_number
-                FROM documents d
-                JOIN document_versions dv ON dv.id = d.current_version_id
-                WHERE d.id = %s AND d.org_id = %s AND d.doc_kind = 'knowledge_base'
+                SELECT id::text AS id, title, current_version_id::text AS current_version_id
+                FROM documents
+                WHERE id = %s AND org_id = %s AND doc_kind = 'knowledge_base'
                 """,
                 (document_id, ctx.org_id),
             )
             doc = cur.fetchone()
             if not doc:
                 raise HTTPException(status_code=404, detail="Knowledge document not found.")
+            old_ver_id = doc["current_version_id"]
 
-            old_ver_id = str(doc["current_version_id"])
-            new_ver_num = int(doc["version_number"]) + 1
+            cur.execute(
+                "SELECT COALESCE(MAX(version_number), 0) AS max_v FROM document_versions WHERE document_id = %s",
+                (document_id,),
+            )
+            new_ver_num = int(cur.fetchone()["max_v"]) + 1
             new_ver_id = str(uuid.uuid4())
-
             dest_dir = settings.UPLOAD_DIR / ctx.org_id / "kb" / document_id
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest_path = dest_dir / f"v{new_ver_num}_{safe_name}"
             dest_path.write_bytes(content)
 
-            parsed = parse_knowledge_document(dest_path)
-            vectors = embed_texts([f"{p.page_or_section}\n{p.text}" for p in parsed.passages])
-
-            # Load old passages for diffing
-            cur.execute(
-                """
-                SELECT id::text AS id, passage_index, page_or_section, text, text_hash, embedding
-                FROM passages
-                WHERE org_id = %s AND document_version_id = %s
-                ORDER BY passage_index ASC
-                """,
-                (ctx.org_id, old_ver_id),
-            )
-            old_passages = cur.fetchall()
-
-            new_passage_dicts = [
-                {
-                    "passage_index": p.passage_index,
-                    "page_or_section": p.page_or_section,
-                    "text": p.text,
-                    "text_hash": p.text_hash,
-                    "embedding": vec,
-                }
-                for p, vec in zip(parsed.passages, vectors)
-            ]
-            diff = diff_document_passages(old_passages, new_passage_dicts)
-
-            # Supersede old version (NEVER delete old passages or approvals!)
-            cur.execute(
-                "UPDATE document_versions SET status = 'superseded', updated_at = NOW() WHERE id = %s AND org_id = %s",
-                (old_ver_id, ctx.org_id),
-            )
-            cur.execute(
-                "UPDATE passages SET is_active = FALSE, updated_at = NOW() WHERE document_version_id = %s AND org_id = %s",
-                (old_ver_id, ctx.org_id),
-            )
-
-            # Insert new active version & passages
             cur.execute(
                 """
                 INSERT INTO document_versions (
                     id, org_id, document_id, version_number, file_path, file_hash,
-                    status, effective_date, expiry_date, validity_period, scope_tag,
-                    change_type, diff_summary
+                    status, change_type
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, 'active', %s, %s, %s, %s, 'OBSERVED', %s::jsonb)
+                VALUES (%s, %s, %s, %s, %s, %s, 'processing', 'OBSERVED')
                 """,
-                (
-                    new_ver_id,
-                    ctx.org_id,
-                    document_id,
-                    new_ver_num,
-                    str(dest_path),
-                    file_hash,
-                    parsed.effective_date,
-                    parsed.expiry_date,
-                    parsed.validity_period,
-                    parsed.scope_tag,
-                    json.dumps(diff),
-                ),
+                (new_ver_id, ctx.org_id, document_id, new_ver_num, str(dest_path), file_hash),
             )
             cur.execute(
-                "UPDATE documents SET current_version_id = %s, updated_at = NOW() WHERE id = %s AND org_id = %s",
-                (new_ver_id, document_id, ctx.org_id),
-            )
-            for p, vec in zip(parsed.passages, vectors):
-                cur.execute(
-                    """
-                    INSERT INTO passages (
-                        org_id, document_version_id, passage_index, page_or_section,
-                        text, text_hash, embedding, scope_tag, evidence_date, expiry_date,
-                        validity_period, contains_injection_warning, is_active
-                    )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)
-                    """,
-                    (
-                        ctx.org_id,
-                        new_ver_id,
-                        p.passage_index,
-                        p.page_or_section,
-                        p.text,
-                        p.text_hash,
-                        vec,
-                        p.scope_tag,
-                        p.evidence_date,
-                        p.expiry_date,
-                        p.validity_period,
-                        p.contains_injection_warning,
-                    ),
-                )
-
-            # Flag all answers whose claims depended on modified or removed passages
-            affected_answers = []
-            if diff["affected_old_passage_ids"]:
-                cur.execute(
-                    """
-                    SELECT DISTINCT a.id::text AS id, a.question_index, a.question_text, a.answer_status
-                    FROM claim_evidence ce
-                    JOIN claims c ON c.id = ce.claim_id
-                    JOIN answers a ON a.id = c.answer_id
-                    WHERE ce.org_id = %s AND ce.passage_id::text = ANY(%s)
-                    """,
-                    (ctx.org_id, diff["affected_old_passage_ids"]),
-                )
-                affected_answers = cur.fetchall()
-
-                for ans in affected_answers:
-                    # Preserve historical approval state; update current validity_status separately!
-                    cur.execute(
-                        """
-                        UPDATE answers
-                        SET validity_status = 'STALE_SOURCE_CHANGED', updated_at = NOW()
-                        WHERE id = %s AND org_id = %s
-                        """,
-                        (ans["id"], ctx.org_id),
-                    )
-                    cur.execute(
-                        """
-                        INSERT INTO tasks (
-                            org_id, answer_id, task_type, title, missing_evidence,
-                            suggested_owner_dept, priority, status
-                        )
-                        VALUES (%s, %s, 'STALE_REVALIDATION', %s, %s, 'Security & Compliance', 'HIGH', 'OPEN')
-                        """,
-                        (
-                            ctx.org_id,
-                            ans["id"],
-                            f"Revalidate Q{ans['question_index']}: source '{doc['title']}' updated to v{new_ver_num}",
-                            f"Supporting passage(s) in '{doc['title']}' changed in v{new_ver_num}. Revalidate answer before reuse or export.",
-                        ),
-                    )
-                    cur.execute(
-                        """
-                        INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
-                        VALUES (%s, 'answer', %s, 'SOURCE_CHANGED_INVALIDATED', %s, %s, %s::jsonb)
-                        """,
-                        (
-                            ctx.org_id,
-                            ans["id"],
-                            ctx.user_name,
-                            ctx.role,
-                            json.dumps(
-                                {
-                                    "document_id": document_id,
-                                    "new_version_id": new_ver_id,
-                                    "version_number": new_ver_num,
-                                    "previous_answer_status": ans["answer_status"],
-                                }
-                            ),
-                        ),
-                    )
-
-            cur.execute(
-                """
-                INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
-                VALUES (%s, 'document', %s, 'DOCUMENT_VERSION_UPLOADED', %s, %s, %s::jsonb)
-                """,
-                (
-                    ctx.org_id,
-                    document_id,
-                    ctx.user_name,
-                    ctx.role,
-                    json.dumps(
-                        {
-                            "version_number": new_ver_num,
-                            "diff_counts": {
-                                "unchanged": diff["unchanged_count"],
-                                "modified": diff["modified_count"],
-                                "removed": diff["removed_count"],
-                                "added": diff["added_count"],
-                            },
-                            "affected_answers_count": len(affected_answers),
-                        }
-                    ),
-                ),
+                "UPDATE documents SET status = 'processing', updated_at = NOW() WHERE id = %s AND org_id = %s",
+                (document_id, ctx.org_id),
             )
 
-    invalidate_org_cache(ctx.org_id)
+    job = enqueue_document_job(
+        org_id=ctx.org_id,
+        doc_id=document_id,
+        version_id=new_ver_id,
+        dest_path=dest_path,
+        safe_name=safe_name,
+        file_hash=file_hash,
+        is_new_version=True,
+        old_version_id=old_ver_id,
+        doc_title=doc["title"],
+        new_ver_num=new_ver_num,
+        actor_name=ctx.user_name,
+        actor_role=ctx.role,
+    )
     return {
         "document_id": document_id,
         "new_version_id": new_ver_id,
         "version_number": new_ver_num,
+        "status": "processing",
         "change_type": "OBSERVED",
-        "diff": diff,
-        "affected_answers": affected_answers,
+        "job_id": job["id"],
     }
 
 
@@ -566,7 +704,7 @@ def list_document_versions(
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, version_number, status, effective_date, expiry_date,
+                SELECT id::text AS id, version_number, status, effective_date, expiry_date,
                        validity_period, scope_tag, change_type, diff_summary, created_at
                 FROM document_versions
                 WHERE org_id = %s AND document_id = %s
@@ -584,6 +722,11 @@ def update_document_metadata(
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
     require_admin(ctx)
+    if body.effective_date and body.expiry_date and body.expiry_date < body.effective_date:
+        raise HTTPException(
+            status_code=400,
+            detail="Expiry date cannot be earlier than effective date.",
+        )
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -640,7 +783,6 @@ def update_document_metadata(
                 ),
             )
 
-            # If expiry_date was updated into the past, flag dependent answers as STALE_SOURCE_EXPIRED
             if body.expiry_date is not None:
                 from datetime import date as _date
 
@@ -687,7 +829,7 @@ def update_passage_metadata(
                     scope_tag = COALESCE(%s, scope_tag),
                     updated_at = NOW()
                 WHERE id = %s AND org_id = %s
-                RETURNING id
+                RETURNING id::text AS id
                 """,
                 (
                     body.evidence_date,
@@ -704,13 +846,19 @@ def update_passage_metadata(
     return {"status": "updated", "passage_id": passage_id}
 
 
+# ---------------------------------------------------------------------------
+# Change Impact Simulator (Admin-only)
+# ---------------------------------------------------------------------------
+
+
 @app.post("/api/impact/simulate")
 def simulate_impact(
     body: WhatIfRequest,
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
-    """Differentiator #3(b): What-if change simulator (SIMULATED — never modifies answers or approvals)."""
-    active_passages = get_cached_org_passages(ctx.org_id, _load_active_org_passages)
+    """Differentiator #3(b): What-if change simulator (Admin-only, SIMULATED — never modifies approvals)."""
+    require_admin(ctx)
+    active_passages = get_cached_org_passages(ctx.org_id, load_active_org_passages)
     with get_conn() as conn:
         with conn.cursor() as cur:
             sql = """
@@ -726,10 +874,14 @@ def simulate_impact(
             cur.execute(sql, params)
             answers = cur.fetchall()
 
-            for ans in answers:
+            # Batch-fetch claims in one query instead of N+1 per answer
+            ans_ids = [a["id"] for a in answers]
+            claims_by_ans: dict[str, list[dict]] = {aid: [] for aid in ans_ids}
+            if ans_ids:
                 cur.execute(
                     """
                     SELECT
+                        c.answer_id::text AS answer_id,
                         c.id::text AS id, c.claim_text,
                         ce.passage_id::text AS passage_id,
                         d.title AS doc_title, p.page_or_section
@@ -738,11 +890,14 @@ def simulate_impact(
                     LEFT JOIN passages p ON p.id = ce.passage_id
                     LEFT JOIN document_versions dv ON dv.id = ce.document_version_id
                     LEFT JOIN documents d ON d.id = dv.document_id
-                    WHERE c.answer_id = %s AND c.org_id = %s
+                    WHERE c.org_id = %s AND c.answer_id::text = ANY(%s)
                     """,
-                    (ans["id"], ctx.org_id),
+                    (ctx.org_id, ans_ids),
                 )
-                ans["claims"] = cur.fetchall()
+                for cr in cur.fetchall():
+                    claims_by_ans.setdefault(cr["answer_id"], []).append(cr)
+            for ans in answers:
+                ans["claims"] = claims_by_ans.get(ans["id"], [])
 
             result = simulate_what_if_change(body.hypothetical_change, active_passages, answers)
 
@@ -769,6 +924,11 @@ def simulate_impact(
     return result
 
 
+# ---------------------------------------------------------------------------
+# Questionnaires, Answers & Review Workflows
+# ---------------------------------------------------------------------------
+
+
 @app.get("/api/questionnaires")
 def list_questionnaires(ctx: RequestContext = Depends(get_request_context)) -> list[dict]:
     with get_conn() as conn:
@@ -776,12 +936,13 @@ def list_questionnaires(ctx: RequestContext = Depends(get_request_context)) -> l
             cur.execute(
                 """
                 SELECT
-                    d.id, d.title, d.filename, d.created_at,
+                    d.id::text AS id, d.title, d.filename, d.created_at,
                     COUNT(a.id) AS total_questions,
                     COUNT(a.id) FILTER (WHERE a.answer_status = 'APPROVED') AS approved_count,
                     COUNT(a.id) FILTER (WHERE a.answer_status = 'NEEDS_REVIEW') AS needs_review_count,
                     COUNT(a.id) FILTER (WHERE a.answer_status = 'INSUFFICIENT_EVIDENCE') AS insufficient_count,
-                    COUNT(a.id) FILTER (WHERE a.answer_status = 'DRAFTED') AS drafted_count
+                    COUNT(a.id) FILTER (WHERE a.answer_status = 'DRAFTED') AS drafted_count,
+                    COUNT(a.id) FILTER (WHERE a.answer_status = 'REJECTED') AS rejected_count
                 FROM documents d
                 LEFT JOIN answers a ON a.questionnaire_doc_id = d.id AND a.org_id = d.org_id
                 WHERE d.org_id = %s AND d.doc_kind = 'questionnaire'
@@ -826,8 +987,8 @@ async def upload_questionnaire(
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO documents (id, org_id, doc_kind, title, category, filename, current_version_id)
-                VALUES (%s, %s, 'questionnaire', %s, 'questionnaire', %s, NULL)
+                INSERT INTO documents (id, org_id, doc_kind, title, category, filename, status, current_version_id)
+                VALUES (%s, %s, 'questionnaire', %s, 'questionnaire', %s, 'active', NULL)
                 """,
                 (doc_id, ctx.org_id, doc_title, safe_name),
             )
@@ -875,364 +1036,23 @@ async def upload_questionnaire(
     }
 
 
-def _run_verification_and_persist(
-    cur,
-    org_id: str,
-    answer_id: str,
-    question_text: str,
-    text_to_verify: Optional[str],
-    base_status: str,
-    top_similarity: float,
-    retrieved_passages: list[dict],
-    active_passages: list[dict],
-    llm: LLMClient,
-    ctx: RequestContext,
-    detail_mode: str,
-    model_info: dict,
-    gap_task: Optional[dict] = None,
-    is_human_edit: bool = False,
-    reused_from_answer_id: Optional[str] = None,
-) -> dict:
-    """Run Claim Verification -> Commitment Firewall -> Second-Pass Auditor -> Rule-Based Risk."""
-    claims = (
-        verify_answer_claims(text_to_verify, active_passages, llm_client=llm, org_id=org_id)
-        if text_to_verify
-        else []
-    )
-    commitments = (
-        inspect_commitments(text_to_verify, active_passages, llm_client=llm, org_id=org_id)
-        if text_to_verify
-        else []
-    )
-    getter, setter = make_postgres_cache_hooks(get_conn)
-    auditor_res = audit_answer(
-        question_text=question_text,
-        draft_text=text_to_verify,
-        claims=claims,
-        commitment_flags=commitments,
-        retrieved_passages=retrieved_passages,
-        org_id=org_id,
-        cache_getter=getter,
-        cache_setter=setter,
-    )
-    risk = compute_risk_assessment(
-        answer_status=base_status,
-        top_similarity=top_similarity,
-        claims=claims,
-        commitment_flags=commitments,
-        auditor_verdict=auditor_res["verdict"],
-    )
-
-    final_status = base_status
-    if base_status != "INSUFFICIENT_EVIDENCE":
-        final_status = (
-            "NEEDS_REVIEW"
-            if risk["blocks_auto_approval"] or risk["risk_level"] != "LOW"
-            else "DRAFTED"
-        )
-
-    cur.execute("DELETE FROM claims WHERE answer_id = %s AND org_id = %s", (answer_id, org_id))
-    for c in claims:
-        claim_id = str(uuid.uuid4())
-        matched_comm = next(
-            (f for f in commitments if c["claim_text"][:40].lower() in f["extracted_statement"].lower()),
-            None,
-        )
-        cur.execute(
-            """
-            INSERT INTO claims (
-                id, org_id, answer_id, claim_index, claim_text, status,
-                applicable_scope, rationale, is_commitment, commitment_details
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
-            """,
-            (
-                claim_id,
-                org_id,
-                answer_id,
-                c["claim_index"],
-                c["claim_text"],
-                c["status"],
-                c["applicable_scope"],
-                c["rationale"],
-                matched_comm is not None,
-                json.dumps(matched_comm) if matched_comm else None,
-            ),
-        )
-        ev = c.get("evidence")
-        if ev and ev.get("passage_id") and ev.get("document_version_id"):
-            cur.execute(
-                """
-                INSERT INTO claim_evidence (
-                    org_id, claim_id, passage_id, document_version_id, relation_type,
-                    similarity_score, evidence_date, expiry_date, validity_period, evidence_valid_at_check
-                )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    org_id,
-                    claim_id,
-                    ev["passage_id"],
-                    ev["document_version_id"],
-                    ev["relation_type"],
-                    ev["similarity_score"],
-                    ev["evidence_date"],
-                    ev["expiry_date"],
-                    ev["validity_period"],
-                    ev["evidence_valid_at_check"],
-                ),
-            )
-
-    if is_human_edit:
-        cur.execute(
-            """
-            UPDATE answers
-            SET edited_text = %s,
-                answer_status = %s,
-                validity_status = 'CURRENT',
-                risk_level = %s,
-                sub_scores = %s::jsonb,
-                risk_explanation = %s,
-                auditor_verdict = %s,
-                auditor_findings = %s::jsonb,
-                commitment_flags = %s::jsonb,
-                updated_at = NOW()
-            WHERE id = %s AND org_id = %s
-            """,
-            (
-                text_to_verify,
-                final_status,
-                risk["risk_level"],
-                json.dumps(risk["sub_scores"]),
-                risk["risk_explanation"],
-                auditor_res["verdict"],
-                json.dumps(auditor_res),
-                json.dumps(commitments),
-                answer_id,
-                org_id,
-            ),
-        )
-    else:
-        cur.execute(
-            """
-            UPDATE answers
-            SET detail_mode = %s,
-                draft_text = %s,
-                answer_status = %s,
-                validity_status = 'CURRENT',
-                risk_level = %s,
-                sub_scores = %s::jsonb,
-                risk_explanation = %s,
-                auditor_verdict = %s,
-                auditor_findings = %s::jsonb,
-                commitment_flags = %s::jsonb,
-                reused_from_answer_id = COALESCE(%s, reused_from_answer_id),
-                model_info = %s::jsonb,
-                updated_at = NOW()
-            WHERE id = %s AND org_id = %s
-            """,
-            (
-                detail_mode,
-                text_to_verify,
-                final_status,
-                risk["risk_level"],
-                json.dumps(risk["sub_scores"]),
-                risk["risk_explanation"],
-                auditor_res["verdict"],
-                json.dumps(auditor_res),
-                json.dumps(commitments),
-                reused_from_answer_id,
-                json.dumps(model_info),
-                answer_id,
-                org_id,
-            ),
-        )
-
-    cur.execute(
-        """
-        INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
-        VALUES (%s, 'answer', %s, %s, %s, %s, %s::jsonb)
-        """,
-        (
-            org_id,
-            answer_id,
-            "HUMAN_EDITED"
-            if is_human_edit
-            else ("REUSED_AND_REVALIDATED" if reused_from_answer_id else "DRAFT_GENERATED"),
-            ctx.user_name,
-            ctx.role,
-            json.dumps(
-                {
-                    "detail_mode": detail_mode,
-                    "answer_status": final_status,
-                    "text": text_to_verify,
-                    "risk_level": risk["risk_level"],
-                    "sub_scores": risk["sub_scores"],
-                    "auditor_verdict": auditor_res["verdict"],
-                    "auditor_model": auditor_res["auditor_model"],
-                    "claim_count": len(claims),
-                    "commitment_count": len(commitments),
-                    "model_info": model_info,
-                }
-            ),
-        ),
-    )
-
-    if gap_task:
-        cur.execute(
-            """
-            INSERT INTO tasks (
-                org_id, answer_id, task_type, title, missing_evidence,
-                suggested_owner_dept, priority, status
-            )
-            VALUES (%s, %s, 'EVIDENCE_GAP', %s, %s, %s, %s, 'OPEN')
-            """,
-            (
-                org_id,
-                answer_id,
-                gap_task["title"],
-                gap_task["missing_evidence"],
-                gap_task["suggested_owner_dept"],
-                gap_task["priority"],
-            ),
-        )
-
-    for flag in commitments:
-        if flag["risk_class"] in ("HIGH", "CRITICAL"):
-            cur.execute(
-                """
-                INSERT INTO tasks (
-                    org_id, answer_id, task_type, title, missing_evidence,
-                    suggested_owner_dept, priority, status
-                )
-                VALUES (%s, %s, 'COMMITMENT_REVIEW', %s, %s, %s, %s, 'OPEN')
-                """,
-                (
-                    org_id,
-                    answer_id,
-                    f"Commitment Review ({flag['commitment_type']}): {flag['matched_phrase']}",
-                    flag["explanation"],
-                    flag["recommended_reviewer"],
-                    flag["risk_class"],
-                ),
-            )
-
-    return {
-        "status": final_status,
-        "risk": risk,
-        "claims": claims,
-        "commitments": commitments,
-        "auditor": auditor_res,
-    }
-
-
-@app.post("/api/questionnaires/{doc_id}/run")
+@app.post("/api/questionnaires/{doc_id}/run", status_code=202)
 def run_questionnaire_pipeline(
     doc_id: str,
     detail_mode: str = Query(default="concise", pattern="^(concise|detailed)$"),
     limit: Optional[int] = Query(default=None, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
     require_admin(ctx)
-    active_passages = get_cached_org_passages(ctx.org_id, _load_active_org_passages)
-    if not active_passages:
-        raise HTTPException(
-            status_code=400,
-            detail="No active knowledge-base passages found. Upload KB documents first.",
-        )
-
-    llm = _make_llm_client()
-    drafted = 0
-    insufficient = 0
-    flagged_high_risk = 0
-
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT COUNT(*) AS total FROM answers WHERE org_id = %s AND questionnaire_doc_id = %s",
-                (ctx.org_id, doc_id),
-            )
-            total_questions = cur.fetchone()["total"]
-            if total_questions == 0:
-                raise HTTPException(status_code=404, detail="Questionnaire has no questions.")
-
-            sql = """
-                SELECT id::text AS id, question_index, question_text
-                FROM answers
-                WHERE org_id = %s AND questionnaire_doc_id = %s
-                ORDER BY question_index ASC
-            """
-            params: list = [ctx.org_id, doc_id]
-            if limit is not None:
-                sql += " LIMIT %s OFFSET %s"
-                params.extend([limit, offset])
-            elif offset > 0:
-                sql += " OFFSET %s"
-                params.append(offset)
-            cur.execute(sql, params)
-            rows = cur.fetchall()
-
-            for row in rows:
-                draft_res = draft_answer_for_question(
-                    question_text=row["question_text"],
-                    active_passages=active_passages,
-                    llm_client=llm,
-                    org_id=ctx.org_id,
-                    detail_mode=detail_mode,
-                )
-                ver_res = _run_verification_and_persist(
-                    cur=cur,
-                    org_id=ctx.org_id,
-                    answer_id=row["id"],
-                    question_text=row["question_text"],
-                    text_to_verify=draft_res["draft_text"],
-                    base_status=draft_res["answer_status"],
-                    top_similarity=draft_res["top_similarity"],
-                    retrieved_passages=draft_res["retrieved_passages"],
-                    active_passages=active_passages,
-                    llm=llm,
-                    ctx=ctx,
-                    detail_mode=detail_mode,
-                    model_info=draft_res["model_info"],
-                    gap_task=draft_res.get("gap_task"),
-                )
-                if draft_res["answer_status"] == "INSUFFICIENT_EVIDENCE":
-                    insufficient += 1
-                else:
-                    drafted += 1
-                if ver_res["risk"]["risk_level"] in ("HIGH", "CRITICAL"):
-                    flagged_high_risk += 1
-
-            # Minor feature: cross-answer consistency check across all answers in this questionnaire
-            cur.execute(
-                """
-                SELECT id::text AS id, question_index, draft_text, edited_text
-                FROM answers
-                WHERE org_id = %s AND questionnaire_doc_id = %s
-                ORDER BY question_index ASC
-                """,
-                (ctx.org_id, doc_id),
-            )
-            all_answers_for_consistency = cur.fetchall()
-            conflicts = check_cross_answer_consistency(all_answers_for_consistency)
-            for aid, cflags in conflicts.items():
-                cur.execute(
-                    "UPDATE answers SET consistency_flags = %s::jsonb WHERE id = %s AND org_id = %s",
-                    (json.dumps(cflags), aid, ctx.org_id),
-                )
-
-    return {
-        "questionnaire_doc_id": doc_id,
-        "total_questions": total_questions,
-        "processed": drafted + insufficient,
-        "drafted": drafted,
-        "insufficient_evidence": insufficient,
-        "high_or_critical_risk": flagged_high_risk,
-        "consistency_conflicts": len(conflicts),
-        "llm_api_calls": llm.api_call_count,
-        "llm_cache_hits": llm.cache_hit_count,
-    }
+    job = enqueue_questionnaire_job(
+        org_id=ctx.org_id,
+        doc_id=doc_id,
+        detail_mode=detail_mode,
+        actor_name=ctx.user_name,
+        actor_role=ctx.role,
+        limit=limit,
+    )
+    return {"job_id": job["id"], "status": job["status"], "total": job["total"], "job": job}
 
 
 @app.post("/api/answers/{answer_id}/reprocess")
@@ -1242,8 +1062,8 @@ def reprocess_single_answer(
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
     require_admin(ctx)
-    active_passages = get_cached_org_passages(ctx.org_id, _load_active_org_passages)
-    llm = _make_llm_client()
+    active_passages = get_cached_org_passages(ctx.org_id, load_active_org_passages)
+    llm = make_llm_client()
 
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -1262,7 +1082,7 @@ def reprocess_single_answer(
                 org_id=ctx.org_id,
                 detail_mode=detail_mode,
             )
-            ver_res = _run_verification_and_persist(
+            ver_res = run_verification_and_persist(
                 cur=cur,
                 org_id=ctx.org_id,
                 answer_id=row["id"],
@@ -1273,7 +1093,8 @@ def reprocess_single_answer(
                 retrieved_passages=draft_res["retrieved_passages"],
                 active_passages=active_passages,
                 llm=llm,
-                ctx=ctx,
+                actor_name=ctx.user_name,
+                actor_role=ctx.role,
                 detail_mode=detail_mode,
                 model_info=draft_res["model_info"],
                 gap_task=draft_res.get("gap_task"),
@@ -1294,10 +1115,9 @@ def reuse_approved_answer(
     answer_id: str,
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
-    """Bonus: Reuse a prior approved answer across questionnaires, ALWAYS revalidating first."""
     require_admin(ctx)
-    active_passages = get_cached_org_passages(ctx.org_id, _load_active_org_passages)
-    llm = _make_llm_client()
+    active_passages = get_cached_org_passages(ctx.org_id, load_active_org_passages)
+    llm = make_llm_client()
 
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -1330,7 +1150,7 @@ def reuse_approved_answer(
 
             best = matches[0]
             retrieved = cosine_top_k(embed_query(target["question_text"]), active_passages, top_k=4, min_score=0.0)
-            ver_res = _run_verification_and_persist(
+            ver_res = run_verification_and_persist(
                 cur=cur,
                 org_id=ctx.org_id,
                 answer_id=answer_id,
@@ -1341,7 +1161,8 @@ def reuse_approved_answer(
                 retrieved_passages=retrieved,
                 active_passages=active_passages,
                 llm=llm,
-                ctx=ctx,
+                actor_name=ctx.user_name,
+                actor_role=ctx.role,
                 detail_mode=target["detail_mode"],
                 model_info={"reused_from": best["id"], "revalidated": True},
                 reused_from_answer_id=best["id"],
@@ -1362,8 +1183,8 @@ def edit_answer(
     body: AnswerEditRequest,
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
-    active_passages = get_cached_org_passages(ctx.org_id, _load_active_org_passages)
-    llm = _make_llm_client()
+    active_passages = get_cached_org_passages(ctx.org_id, load_active_org_passages)
+    llm = make_llm_client()
 
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -1377,7 +1198,7 @@ def edit_answer(
 
             top_sim = float((row["sub_scores"] or {}).get("retrieval_relevance", 0.5))
             retrieved = cosine_top_k(embed_query(row["question_text"]), active_passages, top_k=4, min_score=0.0)
-            ver_res = _run_verification_and_persist(
+            ver_res = run_verification_and_persist(
                 cur=cur,
                 org_id=ctx.org_id,
                 answer_id=answer_id,
@@ -1388,7 +1209,8 @@ def edit_answer(
                 retrieved_passages=retrieved,
                 active_passages=active_passages,
                 llm=llm,
-                ctx=ctx,
+                actor_name=ctx.user_name,
+                actor_role=ctx.role,
                 detail_mode=body.detail_mode or row["detail_mode"],
                 model_info=row["model_info"] or {},
                 is_human_edit=True,
@@ -1530,6 +1352,8 @@ def review_answer(
 
     return {
         "approval_id": approval_row["id"],
+        "answer_id": answer_id,
+        "answer_status": body.decision,
         "decision": body.decision,
         "was_override": was_override,
         "approver": ctx.user_name,
@@ -1540,41 +1364,101 @@ def review_answer(
 def list_questionnaire_answers(
     doc_id: str,
     status_filter: Optional[str] = None,
+    search: Optional[str] = None,
+    sort: str = Query(default="risk", pattern="^(risk|index)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: RequestContext = Depends(get_request_context),
-) -> list[dict]:
+) -> dict:
+    """Paginated, slim answers list for fast reviewer triage (full detail via GET /api/answers/{id})."""
     with get_conn() as conn:
         with conn.cursor() as cur:
-            query = """
-                SELECT
-                    a.id, a.question_index, a.sheet_name, a.row_index, a.question_text,
-                    a.detail_mode, a.draft_text, a.edited_text, a.answer_status, a.validity_status,
-                    a.risk_level, a.sub_scores, a.risk_explanation, a.auditor_verdict,
-                    a.auditor_findings, a.commitment_flags, a.consistency_flags, a.model_info, a.updated_at
-                FROM answers a
-                WHERE a.org_id = %s AND a.questionnaire_doc_id = %s
-            """
-            params = [ctx.org_id, doc_id]
+            where = "WHERE a.org_id = %s AND a.questionnaire_doc_id = %s"
+            params: list = [ctx.org_id, doc_id]
+
             if status_filter == "approved":
-                query += " AND a.answer_status = 'APPROVED'"
+                where += " AND a.answer_status = 'APPROVED'"
+            elif status_filter == "rejected":
+                where += " AND a.answer_status = 'REJECTED'"
             elif status_filter == "needs_review":
-                query += " AND a.answer_status IN ('NEEDS_REVIEW', 'INSUFFICIENT_EVIDENCE')"
+                where += " AND a.answer_status IN ('NEEDS_REVIEW', 'INSUFFICIENT_EVIDENCE')"
             elif status_filter == "insufficient":
-                query += " AND a.answer_status = 'INSUFFICIENT_EVIDENCE'"
+                where += " AND a.answer_status = 'INSUFFICIENT_EVIDENCE'"
             elif status_filter == "high_risk":
-                query += " AND a.risk_level IN ('HIGH', 'CRITICAL')"
+                where += " AND a.risk_level IN ('HIGH', 'CRITICAL')"
             elif status_filter == "stale":
-                query += " AND a.validity_status <> 'CURRENT'"
+                where += " AND a.validity_status <> 'CURRENT'"
             elif status_filter in ("verified", "unsupported", "contradicted", "expired"):
-                query += """
+                where += """
                     AND EXISTS (
                         SELECT 1 FROM claims c
                         WHERE c.answer_id = a.id AND c.status = %s
                     )
                 """
                 params.append(status_filter.upper())
-            query += " ORDER BY a.question_index ASC"
-            cur.execute(query, params)
-            return cur.fetchall()
+
+            if search and search.strip():
+                where += " AND a.question_text ILIKE %s"
+                params.append(f"%{search.strip()}%")
+
+            cur.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS filtered_total,
+                    (SELECT COUNT(*) FROM answers a2 WHERE a2.org_id = %s AND a2.questionnaire_doc_id = %s) AS all_total,
+                    (SELECT COUNT(*) FROM answers a3 WHERE a3.org_id = %s AND a3.questionnaire_doc_id = %s AND a3.answer_status IN ('APPROVED', 'REJECTED')) AS reviewed_count
+                FROM answers a
+                {where}
+                """,
+                [ctx.org_id, doc_id, ctx.org_id, doc_id] + params,
+            )
+            counts_row = cur.fetchone()
+
+            order_sql = (
+                """
+                ORDER BY
+                    CASE a.answer_status WHEN 'APPROVED' THEN 1 WHEN 'REJECTED' THEN 1 ELSE 0 END ASC,
+                    CASE a.risk_level WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END ASC,
+                    a.question_index ASC
+                """
+                if sort == "risk"
+                else "ORDER BY a.question_index ASC"
+            )
+
+            cur.execute(
+                f"""
+                SELECT
+                    a.id::text AS id,
+                    a.question_index,
+                    a.sheet_name,
+                    a.row_index,
+                    a.question_text,
+                    a.detail_mode,
+                    a.answer_status,
+                    a.validity_status,
+                    a.risk_level,
+                    a.auditor_verdict,
+                    (a.edited_text IS NOT NULL) AS has_edit,
+                    jsonb_array_length(a.commitment_flags) AS commitment_count,
+                    jsonb_array_length(a.consistency_flags) AS consistency_count,
+                    a.updated_at
+                FROM answers a
+                {where}
+                {order_sql}
+                LIMIT %s OFFSET %s
+                """,
+                params + [limit, offset],
+            )
+            items = cur.fetchall()
+
+    return {
+        "items": items,
+        "total": counts_row["filtered_total"],
+        "all_total": counts_row["all_total"],
+        "reviewed_count": counts_row["reviewed_count"],
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @app.get("/api/answers/{answer_id}")
@@ -1595,11 +1479,11 @@ def get_answer_detail(
             cur.execute(
                 """
                 SELECT
-                    c.id, c.claim_index, c.claim_text, c.status, c.applicable_scope,
+                    c.id::text AS id, c.claim_index, c.claim_text, c.status, c.applicable_scope,
                     c.rationale, c.is_commitment, c.commitment_details,
                     ce.relation_type, ce.similarity_score, ce.evidence_date,
                     ce.expiry_date, ce.validity_period, ce.evidence_valid_at_check,
-                    p.id AS passage_id, p.page_or_section, p.text AS passage_text,
+                    p.id::text AS passage_id, p.page_or_section, p.text AS passage_text,
                     d.title AS doc_title
                 FROM claims c
                 LEFT JOIN claim_evidence ce ON ce.claim_id = c.id
@@ -1615,7 +1499,7 @@ def get_answer_detail(
 
             cur.execute(
                 """
-                SELECT id, decision, approved_text, approver_name, approver_role,
+                SELECT id::text AS id, decision, approved_text, approver_name, approver_role,
                        was_override, override_reason, risk_at_approval, notes, created_at
                 FROM approvals
                 WHERE org_id = %s AND answer_id = %s
@@ -1631,6 +1515,7 @@ def get_answer_detail(
                 FROM audit_log
                 WHERE org_id = %s AND entity_type = 'answer' AND entity_id = %s
                 ORDER BY created_at DESC
+                LIMIT 30
                 """,
                 (ctx.org_id, answer_id),
             )
@@ -1644,35 +1529,51 @@ def get_answer_detail(
     }
 
 
+# ---------------------------------------------------------------------------
+# Slim Paginated Risk Center Endpoints (Claims, Commitments, Audit Log)
+# ---------------------------------------------------------------------------
+
+
 @app.get("/api/claims")
 def list_claims(
     status: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: RequestContext = Depends(get_request_context),
-) -> list[dict]:
+) -> dict:
     with get_conn() as conn:
         with conn.cursor() as cur:
-            sql = """
+            where = "WHERE c.org_id = %s"
+            params: list = [ctx.org_id]
+            if status:
+                where += " AND c.status = %s"
+                params.append(status.upper())
+
+            cur.execute(f"SELECT COUNT(*) AS total FROM claims c {where}", params)
+            total = cur.fetchone()["total"]
+
+            cur.execute(
+                f"""
                 SELECT
-                    c.id, c.answer_id, c.claim_text, c.status, c.applicable_scope,
-                    c.rationale, c.is_commitment,
+                    c.id::text AS id, c.answer_id::text AS answer_id, c.claim_text, c.status,
+                    c.applicable_scope, c.is_commitment,
                     a.question_index, a.question_text,
                     d.title AS doc_title, p.page_or_section,
-                    ce.evidence_date, ce.expiry_date, ce.validity_period, ce.relation_type
+                    ce.evidence_date, ce.expiry_date, ce.relation_type
                 FROM claims c
                 JOIN answers a ON a.id = c.answer_id
                 LEFT JOIN claim_evidence ce ON ce.claim_id = c.id
                 LEFT JOIN passages p ON p.id = ce.passage_id
                 LEFT JOIN document_versions dv ON dv.id = ce.document_version_id
                 LEFT JOIN documents d ON d.id = dv.document_id
-                WHERE c.org_id = %s
-            """
-            params = [ctx.org_id]
-            if status:
-                sql += " AND c.status = %s"
-                params.append(status.upper())
-            sql += " ORDER BY a.question_index ASC, c.claim_index ASC"
-            cur.execute(sql, params)
-            return cur.fetchall()
+                {where}
+                ORDER BY a.question_index ASC, c.claim_index ASC
+                LIMIT %s OFFSET %s
+                """,
+                params + [limit, offset],
+            )
+            items = cur.fetchall()
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 @app.get("/api/claims/{claim_id}")
@@ -1685,8 +1586,8 @@ def get_claim_detail(
             cur.execute(
                 """
                 SELECT
-                    c.*, ce.passage_id, ce.document_version_id, ce.relation_type,
-                    ce.similarity_score, ce.evidence_date, ce.expiry_date,
+                    c.*, ce.passage_id::text AS passage_id, ce.document_version_id::text AS document_version_id,
+                    ce.relation_type, ce.similarity_score, ce.evidence_date, ce.expiry_date,
                     ce.validity_period, ce.evidence_valid_at_check,
                     p.page_or_section, p.text AS passage_text, p.scope_tag AS passage_scope,
                     d.title AS doc_title
@@ -1707,7 +1608,7 @@ def get_claim_detail(
             if claim.get("passage_id"):
                 cur.execute(
                     """
-                    SELECT DISTINCT a.id, a.question_index, a.question_text, a.answer_status, a.validity_status
+                    SELECT DISTINCT a.id::text AS id, a.question_index, a.question_text, a.answer_status, a.validity_status
                     FROM claim_evidence ce
                     JOIN claims c2 ON c2.id = ce.claim_id
                     JOIN answers a ON a.id = c2.answer_id
@@ -1722,12 +1623,17 @@ def get_claim_detail(
 
 
 @app.get("/api/commitments")
-def list_commitments(ctx: RequestContext = Depends(get_request_context)) -> list[dict]:
+def list_commitments(
+    risk_class: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, question_index, question_text, answer_status, risk_level, commitment_flags
+                SELECT id::text AS id, question_index, question_text, answer_status, risk_level, commitment_flags
                 FROM answers
                 WHERE org_id = %s AND jsonb_array_length(commitment_flags) > 0
                 ORDER BY question_index ASC
@@ -1737,44 +1643,116 @@ def list_commitments(ctx: RequestContext = Depends(get_request_context)) -> list
             rows = cur.fetchall()
 
     grouped: list[dict] = []
+    rc_filter = risk_class.upper() if risk_class else None
     for r in rows:
         for flag in r["commitment_flags"] or []:
+            if rc_filter and flag.get("risk_class") != rc_filter:
+                continue
             grouped.append(
                 {
-                    "answer_id": str(r["id"]),
+                    "answer_id": r["id"],
                     "question_index": r["question_index"],
                     "question_text": r["question_text"],
                     "answer_status": r["answer_status"],
-                    **flag,
+                    "commitment_type": flag.get("commitment_type"),
+                    "risk_class": flag.get("risk_class"),
+                    "override_allowed": flag.get("override_allowed"),
+                    "recommended_reviewer": flag.get("recommended_reviewer"),
+                    "extracted_statement": flag.get("extracted_statement"),
+                    "explanation": flag.get("explanation"),
                 }
             )
-    return grouped
+    total = len(grouped)
+    return {"items": grouped[offset : offset + limit], "total": total, "limit": limit, "offset": offset}
 
 
 @app.get("/api/tasks")
 def list_tasks(
     task_type: Optional[str] = None,
     status: Optional[str] = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: RequestContext = Depends(get_request_context),
-) -> list[dict]:
+) -> dict:
     with get_conn() as conn:
         with conn.cursor() as cur:
-            sql = """
-                SELECT t.*, a.question_index, a.question_text
-                FROM tasks t
-                LEFT JOIN answers a ON a.id = t.answer_id
-                WHERE t.org_id = %s
-            """
-            params = [ctx.org_id]
+            where = "WHERE t.org_id = %s"
+            params: list = [ctx.org_id]
             if task_type:
-                sql += " AND t.task_type = %s"
+                where += " AND t.task_type = %s"
                 params.append(task_type.upper())
             if status:
-                sql += " AND t.status = %s"
+                where += " AND t.status = %s"
                 params.append(status.upper())
-            sql += " ORDER BY t.created_at DESC"
-            cur.execute(sql, params)
-            return cur.fetchall()
+
+            cur.execute(f"SELECT COUNT(*) AS total FROM tasks t {where}", params)
+            total = cur.fetchone()["total"]
+
+            cur.execute(
+                f"""
+                SELECT t.id::text AS id, t.answer_id::text AS answer_id, t.task_type, t.title,
+                       t.missing_evidence, t.suggested_owner_dept, t.assigned_owner,
+                       t.priority, t.due_date, t.status, t.resolved_by_version_id::text AS resolved_by_version_id,
+                       t.created_at, a.question_index, a.question_text
+                FROM tasks t
+                LEFT JOIN answers a ON a.id = t.answer_id
+                {where}
+                ORDER BY
+                    CASE t.status WHEN 'OPEN' THEN 0 WHEN 'IN_PROGRESS' THEN 1 ELSE 2 END ASC,
+                    CASE t.priority WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END ASC,
+                    t.created_at DESC
+                LIMIT %s OFFSET %s
+                """,
+                params + [limit, offset],
+            )
+            items = cur.fetchall()
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.post("/api/tasks", status_code=201)
+def create_task(
+    body: TaskCreateRequest,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    """Allow reviewers and admins to create evidence-gap requests."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            if body.answer_id:
+                cur.execute(
+                    "SELECT id FROM answers WHERE id = %s AND org_id = %s",
+                    (body.answer_id, ctx.org_id),
+                )
+                if not cur.fetchone():
+                    raise HTTPException(status_code=404, detail="Referenced answer not found.")
+            cur.execute(
+                """
+                INSERT INTO tasks (
+                    org_id, answer_id, task_type, title, missing_evidence,
+                    suggested_owner_dept, priority, status
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'OPEN')
+                RETURNING id::text AS id, answer_id::text AS answer_id, task_type, title,
+                          missing_evidence, suggested_owner_dept, priority, status, created_at
+                """,
+                (
+                    ctx.org_id,
+                    body.answer_id,
+                    body.task_type,
+                    body.title.strip(),
+                    body.missing_evidence.strip(),
+                    body.suggested_owner_dept.strip(),
+                    body.priority,
+                ),
+            )
+            row = cur.fetchone()
+            cur.execute(
+                """
+                INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
+                VALUES (%s, 'task', %s, 'TASK_CREATED', %s, %s, %s::jsonb)
+                """,
+                (ctx.org_id, row["id"], ctx.user_name, ctx.role, body.model_dump_json()),
+            )
+    return row
 
 
 @app.patch("/api/tasks/{task_id}")
@@ -1795,7 +1773,7 @@ def update_task(
                     status = COALESCE(%s, status),
                     updated_at = NOW()
                 WHERE id = %s AND org_id = %s
-                RETURNING id::text AS id, status, assigned_owner
+                RETURNING id::text AS id, status, assigned_owner, priority, due_date
                 """,
                 (
                     body.assigned_owner,
@@ -1819,31 +1797,208 @@ def update_task(
     return row
 
 
+@app.post("/api/tasks/{task_id}/resolve-with-evidence")
+async def resolve_task_with_evidence(
+    task_id: str,
+    file: UploadFile = File(...),
+    category: str = Form(default="policy"),
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    """Admin uploads supporting evidence for a gap task -> activates doc, resolves task, reprocesses affected question."""
+    require_admin(ctx)
+    safe_name, content, file_hash = await read_and_validate_upload(
+        file, settings.ALLOWED_KB_EXTENSIONS
+    )
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id::text AS id, answer_id::text AS answer_id FROM tasks WHERE id = %s AND org_id = %s",
+                (task_id, ctx.org_id),
+            )
+            task = cur.fetchone()
+            if not task:
+                raise HTTPException(status_code=404, detail="Task not found.")
+
+    doc_id = str(uuid.uuid4())
+    version_id = str(uuid.uuid4())
+    dest_dir = settings.UPLOAD_DIR / ctx.org_id / "kb" / doc_id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_path = dest_dir / f"v1_{safe_name}"
+    dest_path.write_bytes(content)
+
+    parsed = parse_knowledge_document(dest_path)
+    doc_title = Path(safe_name).stem.replace("_", " ").title().strip()
+    vectors = embed_texts([f"{p.page_or_section}\n{p.text}" for p in parsed.passages])
+
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO documents (id, org_id, doc_kind, title, category, filename, status, current_version_id)
+                VALUES (%s, %s, 'knowledge_base', %s, %s, %s, 'active', NULL)
+                """,
+                (doc_id, ctx.org_id, doc_title, category, safe_name),
+            )
+            cur.execute(
+                """
+                INSERT INTO document_versions (
+                    id, org_id, document_id, version_number, file_path, file_hash,
+                    status, effective_date, expiry_date, validity_period, scope_tag, change_type
+                )
+                VALUES (%s, %s, %s, 1, %s, %s, 'active', %s, %s, %s, %s, 'OBSERVED')
+                """,
+                (
+                    version_id,
+                    ctx.org_id,
+                    doc_id,
+                    str(dest_path),
+                    file_hash,
+                    parsed.effective_date,
+                    parsed.expiry_date,
+                    parsed.validity_period,
+                    parsed.scope_tag,
+                ),
+            )
+            cur.execute(
+                "UPDATE documents SET current_version_id = %s WHERE id = %s AND org_id = %s",
+                (version_id, doc_id, ctx.org_id),
+            )
+            for p, vec in zip(parsed.passages, vectors):
+                cur.execute(
+                    """
+                    INSERT INTO passages (
+                        org_id, document_version_id, passage_index, page_or_section,
+                        text, text_hash, embedding, scope_tag, evidence_date, expiry_date,
+                        validity_period, contains_injection_warning, is_active
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)
+                    """,
+                    (
+                        ctx.org_id,
+                        version_id,
+                        p.passage_index,
+                        p.page_or_section,
+                        p.text,
+                        p.text_hash,
+                        vec,
+                        p.scope_tag,
+                        p.evidence_date,
+                        p.expiry_date,
+                        p.validity_period,
+                        p.contains_injection_warning,
+                    ),
+                )
+            cur.execute(
+                """
+                UPDATE tasks
+                SET status = 'RESOLVED', resolved_by_version_id = %s, updated_at = NOW()
+                WHERE id = %s AND org_id = %s
+                """,
+                (version_id, task_id, ctx.org_id),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
+                VALUES (%s, 'task', %s, 'TASK_RESOLVED_WITH_EVIDENCE', %s, %s, %s::jsonb)
+                """,
+                (
+                    ctx.org_id,
+                    task_id,
+                    ctx.user_name,
+                    ctx.role,
+                    json.dumps({"document_id": doc_id, "version_id": version_id, "filename": safe_name}),
+                ),
+            )
+
+    invalidate_org_cache(ctx.org_id)
+
+    reprocessed = None
+    if task.get("answer_id"):
+        active_passages = get_cached_org_passages(ctx.org_id, load_active_org_passages)
+        llm = make_llm_client()
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id::text AS id, question_text, detail_mode FROM answers WHERE id = %s AND org_id = %s",
+                    (task["answer_id"], ctx.org_id),
+                )
+                ans = cur.fetchone()
+                if ans:
+                    draft_res = draft_answer_for_question(
+                        question_text=ans["question_text"],
+                        active_passages=active_passages,
+                        llm_client=llm,
+                        org_id=ctx.org_id,
+                        detail_mode=ans["detail_mode"] or "concise",
+                    )
+                    reprocessed = run_verification_and_persist(
+                        cur=cur,
+                        org_id=ctx.org_id,
+                        answer_id=ans["id"],
+                        question_text=ans["question_text"],
+                        text_to_verify=draft_res["draft_text"],
+                        base_status=draft_res["answer_status"],
+                        top_similarity=draft_res["top_similarity"],
+                        retrieved_passages=draft_res["retrieved_passages"],
+                        active_passages=active_passages,
+                        llm=llm,
+                        actor_name=ctx.user_name,
+                        actor_role=ctx.role,
+                        detail_mode=ans["detail_mode"] or "concise",
+                        model_info=draft_res["model_info"],
+                        gap_task=draft_res.get("gap_task"),
+                    )
+
+    return {
+        "task_id": task_id,
+        "status": "RESOLVED",
+        "document_id": doc_id,
+        "version_id": version_id,
+        "reprocessed_answer_id": task.get("answer_id"),
+        "reprocessed_status": reprocessed["status"] if reprocessed else None,
+    }
+
+
 @app.get("/api/audit-log")
 def list_audit_log(
     entity_type: Optional[str] = None,
     action: Optional[str] = None,
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     ctx: RequestContext = Depends(get_request_context),
-) -> list[dict]:
+) -> dict:
     with get_conn() as conn:
         with conn.cursor() as cur:
-            sql = """
-                SELECT id, entity_type, entity_id, action, actor, actor_role, payload, created_at
-                FROM audit_log
-                WHERE org_id = %s
-            """
-            params = [ctx.org_id]
+            where = "WHERE org_id = %s"
+            params: list = [ctx.org_id]
             if entity_type:
-                sql += " AND entity_type = %s"
+                where += " AND entity_type = %s"
                 params.append(entity_type)
             if action:
-                sql += " AND action = %s"
+                where += " AND action = %s"
                 params.append(action)
-            sql += " ORDER BY created_at DESC LIMIT %s"
-            params.append(limit)
-            cur.execute(sql, params)
-            return cur.fetchall()
+
+            cur.execute(f"SELECT COUNT(*) AS total FROM audit_log {where}", params)
+            total = cur.fetchone()["total"]
+
+            cur.execute(
+                f"""
+                SELECT id::text AS id, entity_type, entity_id::text AS entity_id,
+                       action, actor, actor_role, created_at
+                FROM audit_log
+                {where}
+                ORDER BY created_at DESC
+                LIMIT %s OFFSET %s
+                """,
+                params + [limit, offset],
+            )
+            items = cur.fetchall()
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+# ---------------------------------------------------------------------------
+# Exports (Admin-only)
+# ---------------------------------------------------------------------------
 
 
 @app.post("/api/questionnaires/{doc_id}/export/excel")
@@ -1917,42 +2072,42 @@ def export_questionnaire_excel(
 
     return FileResponse(
         path=str(out_path),
-        filename=out_path.name,
+        filename=f"filled_{doc['filename']}",
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
 
 @app.get("/api/questionnaires/{doc_id}/export/audit-report")
-def export_audit_report_csv(
+def export_audit_csv(
     doc_id: str,
     ctx: RequestContext = Depends(get_request_context),
 ):
-    """Export CSV-only claim-verification & approval lineage report."""
+    require_admin(ctx)
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT
-                    a.question_index, a.sheet_name, a.row_index, a.question_text,
-                    a.answer_status, a.validity_status, a.risk_level, a.auditor_verdict,
-                    COALESCE(a.edited_text, a.draft_text, '') AS answer_text,
-                    c.claim_index, c.claim_text, c.status AS claim_status,
-                    c.applicable_scope, c.rationale,
-                    d.title AS source_doc, p.page_or_section,
+                    a.question_index, a.question_text, a.answer_status, a.validity_status,
+                    a.risk_level, a.auditor_verdict, a.draft_text, a.edited_text,
+                    c.claim_text, c.status AS claim_status,
+                    d.title AS evidence_doc, p.page_or_section,
                     ce.evidence_date, ce.expiry_date,
-                    (
-                        SELECT ap.approver_name || ' (' || ap.created_at::text || ')'
-                        FROM approvals ap
-                        WHERE ap.answer_id = a.id AND ap.decision = 'APPROVED'
-                        ORDER BY ap.created_at DESC
-                        LIMIT 1
-                    ) AS latest_approval
+                    ap.approver_name, ap.approver_role, ap.was_override, ap.override_reason,
+                    ap.created_at AS approved_at
                 FROM answers a
                 LEFT JOIN claims c ON c.answer_id = a.id
                 LEFT JOIN claim_evidence ce ON ce.claim_id = c.id
                 LEFT JOIN passages p ON p.id = ce.passage_id
                 LEFT JOIN document_versions dv ON dv.id = ce.document_version_id
                 LEFT JOIN documents d ON d.id = dv.document_id
+                LEFT JOIN LATERAL (
+                    SELECT approver_name, approver_role, was_override, override_reason, created_at
+                    FROM approvals
+                    WHERE answer_id = a.id AND org_id = a.org_id
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                ) ap ON TRUE
                 WHERE a.org_id = %s AND a.questionnaire_doc_id = %s
                 ORDER BY a.question_index ASC, c.claim_index ASC
                 """,
@@ -1964,49 +2119,22 @@ def export_audit_report_csv(
     writer = csv.writer(buf)
     writer.writerow(
         [
-            "Q#",
-            "Sheet",
-            "Row",
-            "Question",
-            "Answer Status",
-            "Current Validity",
-            "Risk Level",
-            "Auditor Verdict",
-            "Answer Text",
-            "Claim #",
-            "Claim Text",
-            "Claim Status",
-            "Scope",
-            "Source Doc",
-            "Page/Section",
-            "Evidence Date",
-            "Expiry Date",
-            "Latest Human Approval",
-            "Rationale",
+            "Question #", "Question", "Answer Status", "Validity Status", "Risk Level",
+            "Auditor Verdict", "Final Answer", "Claim", "Claim Status", "Evidence Document",
+            "Page / Section", "Evidence Date", "Expiry Date", "Approver", "Approver Role",
+            "Admin Override", "Override Reason", "Approved At",
         ]
     )
     for r in rows:
+        final_ans = r["edited_text"] or r["draft_text"] or ""
         writer.writerow(
             [
-                r["question_index"],
-                r["sheet_name"],
-                r["row_index"],
-                r["question_text"],
-                r["answer_status"],
-                r["validity_status"],
-                r["risk_level"],
-                r["auditor_verdict"] or "",
-                r["answer_text"],
-                r["claim_index"] or "",
-                r["claim_text"] or "",
-                r["claim_status"] or "",
-                r["applicable_scope"] or "",
-                r["source_doc"] or "",
-                r["page_or_section"] or "",
-                r["evidence_date"] or "",
-                r["expiry_date"] or "",
-                r["latest_approval"] or "",
-                r["rationale"] or "",
+                r["question_index"], r["question_text"], r["answer_status"], r["validity_status"],
+                r["risk_level"], r["auditor_verdict"], final_ans, r["claim_text"] or "",
+                r["claim_status"] or "", r["evidence_doc"] or "", r["page_or_section"] or "",
+                r["evidence_date"] or "", r["expiry_date"] or "", r["approver_name"] or "",
+                r["approver_role"] or "", r["was_override"] if r["approver_name"] else "",
+                r["override_reason"] or "", r["approved_at"] or "",
             ]
         )
 

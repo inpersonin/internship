@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import secrets
 
 
 def _load_env_files() -> None:
@@ -79,6 +80,13 @@ class Settings:
     LOCAL_QWEN_MODEL: str = os.getenv("LOCAL_QWEN_MODEL", "Qwen/Qwen2.5-1.5B-Instruct")
 
     PROMPT_VERSION: str = os.getenv("PROMPT_VERSION", "v1")
+
+    AUTH_SECRET: str = os.getenv("AUTH_SECRET") or secrets.token_hex(32)
+    TOKEN_TTL_SECONDS: int = int(os.getenv("TOKEN_TTL_SECONDS", str(12 * 3600)))
+    SEED_ADMIN_EMAIL: str = os.getenv("SEED_ADMIN_EMAIL", "admin@clouddesk.io")
+    SEED_ADMIN_PASSWORD: str = os.getenv("SEED_ADMIN_PASSWORD", "")
+    SEED_REVIEWER_EMAIL: str = os.getenv("SEED_REVIEWER_EMAIL", "reviewer@clouddesk.io")
+    SEED_REVIEWER_PASSWORD: str = os.getenv("SEED_REVIEWER_PASSWORD", "")
 
     ALLOWED_KB_EXTENSIONS: set[str] = {".pdf", ".docx", ".txt", ".csv"}
     ALLOWED_QUESTIONNAIRE_EXTENSIONS: set[str] = {".xlsx", ".csv"}

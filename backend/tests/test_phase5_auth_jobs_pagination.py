@@ -1,0 +1,626 @@
+"""Phase 5 Tests: Real scrypt+HMAC Auth, RBAC, Org Isolation, Background Jobs, and Slim Pagination."""
+
+from datetime import datetime, timezone
+import os
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+os.environ["EMBEDDING_BACKEND"] = "hash_test"
+os.environ["LLM_PROVIDER"] = "mock"
+os.environ["AUDITOR_BACKEND"] = "mock"
+os.environ["AUTH_SECRET"] = "test-secret-for-unit-suite-only"
+
+from fastapi import HTTPException
+
+from app.auth import (
+    clear_login_failures,
+    create_access_token,
+    hash_password,
+    invalidate_user_cache,
+    is_login_rate_limited,
+    record_login_failure,
+    reset_rate_limiter,
+    verify_access_token,
+    verify_password,
+)
+from app.embeddings import _ORG_INDEX_CACHE, invalidate_org_cache
+from app.jobs import (
+    RateLimiter,
+    enqueue_document_job,
+    enqueue_questionnaire_job,
+    mark_orphaned_jobs_failed,
+    request_job_cancel,
+)
+from app.main import (
+    create_task,
+    create_user,
+    export_audit_csv,
+    export_questionnaire_excel,
+    get_answer_detail,
+    get_me,
+    get_summary,
+    list_claims,
+    list_commitments,
+    list_questionnaire_answers,
+    list_users,
+    login,
+    run_questionnaire_pipeline,
+    simulate_impact,
+    update_task,
+    update_user,
+)
+from app.models import (
+    CreateUserRequest,
+    LoginRequest,
+    TaskCreateRequest,
+    TaskUpdateRequest,
+    UpdateUserRequest,
+    WhatIfRequest,
+)
+from app.security import RequestContext, get_request_context, require_admin
+
+
+class _DummyClient:
+    host = "127.0.0.1"
+
+
+class _DummyRequest:
+    client = _DummyClient()
+
+
+class _FakeDB:
+    """Minimal thread-safe in-memory Postgres cursor emulator for offline route & job tests."""
+
+    def __init__(self):
+        self.users: dict[str, dict] = {}
+        self.documents: dict[str, dict] = {}
+        self.document_versions: dict[str, dict] = {}
+        self.passages: list[dict] = []
+        self.answers: dict[str, dict] = {}
+        self.claims: dict[str, dict] = {}
+        self.tasks: dict[str, dict] = {}
+        self.jobs: dict[str, dict] = {}
+        self.audit_log: list[dict] = []
+        self.llm_cache: dict[tuple[str, str], str] = {}
+
+    def cursor(self):
+        return _FakeCursor(self)
+
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakeCursor:
+    def __init__(self, db: _FakeDB):
+        self.db = db
+        self._results = []
+        self._idx = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def execute(self, sql: str, params=()):
+        s = " ".join(sql.split())
+        self._results = []
+        self._idx = 0
+
+        if "FROM users WHERE LOWER(email)" in s:
+            email = params[0].lower()
+            for u in self.db.users.values():
+                if u["email"].lower() == email:
+                    self._results = [dict(u)]
+                    break
+        elif "SELECT is_active, role, org_id FROM users WHERE id" in s:
+            u = self.db.users.get(params[0])
+            self._results = [{"is_active": u["is_active"], "role": u["role"], "org_id": u["org_id"]}] if u else []
+        elif s.startswith("SELECT id::text AS id, org_id, email, name, role, is_active"):
+            org = params[0]
+            self._results = [dict(u) for u in self.db.users.values() if u["org_id"] == org]
+        elif "INSERT INTO users" in s:
+            uid = str(uuid.uuid4())
+            org_id, email, name, role, pw_hash = params
+            row = {
+                "id": uid, "org_id": org_id, "email": email, "name": name,
+                "role": role, "password_hash": pw_hash, "is_active": True,
+                "created_at": datetime.now(timezone.utc),
+            }
+            self.db.users[uid] = row
+            self._results = [dict(row)]
+        elif s.startswith("UPDATE users SET is_active"):
+            is_act, name, uid, org = params
+            u = self.db.users.get(uid)
+            if u and u["org_id"] == org:
+                if is_act is not None:
+                    u["is_active"] = is_act
+                if name is not None:
+                    u["name"] = name
+                self._results = [dict(u)]
+        elif "FROM jobs WHERE org_id = %s AND kind = 'run_questionnaire' AND status IN ('queued', 'running')" in s:
+            org = params[0]
+            self._results = [
+                {"id": j["id"]} for j in self.db.jobs.values()
+                if j["org_id"] == org and j["kind"] == "run_questionnaire" and j["status"] in ("queued", "running")
+            ][:1]
+        elif "SELECT id::text AS id, question_index, question_text FROM answers" in s:
+            org, doc_id = params
+            rows = [
+                {"id": a["id"], "question_index": a["question_index"], "question_text": a["question_text"]}
+                for a in self.db.answers.values()
+                if a["org_id"] == org and a["questionnaire_doc_id"] == doc_id
+            ]
+            rows.sort(key=lambda r: r["question_index"])
+            self._results = rows
+        elif s.startswith("INSERT INTO jobs"):
+            if "'run_questionnaire'" in s:
+                jid, org, target_id, total, counts_json, detail_mode, actor = params
+                kind = "run_questionnaire"
+                label = "Queued..."
+            else:
+                jid, org, target_id, label, actor = params
+                total = 1
+                counts_json = "{}"
+                detail_mode = "concise"
+                kind = "process_document"
+            import json as _json
+            row = {
+                "id": jid, "org_id": org, "kind": kind, "target_id": target_id,
+                "status": "queued", "total": total, "done": 0, "failed": 0,
+                "current_label": label, "counts": _json.loads(counts_json),
+                "error": None, "processed_ids": [], "failed_ids": [],
+                "detail_mode": detail_mode, "started_at": datetime.now(timezone.utc),
+                "finished_at": None,
+            }
+            self.db.jobs[jid] = row
+            self._results = [dict(row)]
+        elif "SELECT * FROM jobs WHERE id = %s AND org_id = %s" in s:
+            jid, org = params
+            j = self.db.jobs.get(jid)
+            self._results = [dict(j)] if (j and j["org_id"] == org) else []
+        elif s.startswith("UPDATE jobs SET status = 'queued'"):
+            import json as _json
+            total, done, jid, org = params
+            j = self.db.jobs.get(jid)
+            if j and j["org_id"] == org:
+                j.update({"status": "queued", "error": None, "finished_at": None, "total": total, "done": done, "failed": 0, "failed_ids": []})
+                self._results = [dict(j)]
+        elif s.startswith("UPDATE jobs SET status = 'running'"):
+            jid = params[-1]
+            if jid in self.db.jobs:
+                self.db.jobs[jid]["status"] = "running"
+                self.db.jobs[jid]["current_label"] = params[0] if len(params) > 1 else "Starting workers..."
+        elif s.startswith("UPDATE jobs SET status = CASE WHEN status"):
+            jid = params[0]
+            j = self.db.jobs.get(jid)
+            if j:
+                if j["status"] in ("queued", "running"):
+                    j["status"] = "cancelled"
+                    j["finished_at"] = datetime.now(timezone.utc)
+                self._results = [dict(j)]
+        elif s.startswith("UPDATE jobs SET status = 'failed', error = 'Server restarted"):
+            for j in self.db.jobs.values():
+                if j["status"] in ("queued", "running"):
+                    j["status"] = "failed"
+                    j["error"] = "Server restarted while job was in progress."
+        elif s.startswith("UPDATE jobs SET done = %s"):
+            import json as _json
+            done, failed, label, counts_j, proc_j, fail_j, jid = params
+            j = self.db.jobs.get(jid)
+            if j and j["status"] != "cancelled":
+                j.update({
+                    "done": done, "failed": failed, "current_label": label,
+                    "counts": _json.loads(counts_j),
+                    "processed_ids": _json.loads(proc_j),
+                    "failed_ids": _json.loads(fail_j),
+                })
+        elif s.startswith("UPDATE jobs SET status = 'done'"):
+            import json as _json
+            counts_j, jid = params
+            j = self.db.jobs.get(jid)
+            if j and j["status"] != "cancelled":
+                j["status"] = "done"
+                j["counts"] = _json.loads(counts_j)
+                j["current_label"] = "Completed"
+                j["finished_at"] = datetime.now(timezone.utc)
+        elif s.startswith("UPDATE jobs SET status = 'failed', error = %s"):
+            err, jid = params
+            j = self.db.jobs.get(jid)
+            if j:
+                j["status"] = "failed"
+                j["error"] = err
+        elif s.startswith("UPDATE jobs SET error = %s"):
+            err, jid = params
+            if jid in self.db.jobs:
+                self.db.jobs[jid]["error"] = err
+        elif "SELECT status FROM jobs WHERE id = %s" in s:
+            j = self.db.jobs.get(params[0])
+            self._results = [{"status": j["status"]}] if j else []
+        elif s.startswith("SELECT * FROM answers WHERE id = %s AND org_id = %s"):
+            aid, org = params
+            a = self.db.answers.get(aid)
+            self._results = [dict(a)] if (a and a["org_id"] == org) else []
+        elif "SELECT COUNT(*) AS filtered_total" in s:
+            org, doc_id = params[0], params[1]
+            all_a = [a for a in self.db.answers.values() if a["org_id"] == org and a["questionnaire_doc_id"] == doc_id]
+            self._results = [{"filtered_total": len(all_a), "all_total": len(all_a), "reviewed_count": 0}]
+        elif "FROM answers a WHERE a.org_id = %s" in s:
+            org, doc_id = params[0], params[1]
+            limit, offset = params[-2], params[-1]
+            items = [
+                {
+                    "id": a["id"], "question_index": a["question_index"], "sheet_name": "S1",
+                    "row_index": a["question_index"] + 1, "question_text": a["question_text"],
+                    "detail_mode": "concise", "answer_status": a["answer_status"],
+                    "validity_status": "CURRENT", "risk_level": a["risk_level"],
+                    "auditor_verdict": "PASSED", "has_edit": False,
+                    "commitment_count": 0, "consistency_count": 0,
+                    "updated_at": datetime.now(timezone.utc),
+                }
+                for a in self.db.answers.values()
+                if a["org_id"] == org and a["questionnaire_doc_id"] == doc_id
+            ]
+            items.sort(key=lambda x: x["question_index"])
+            self._results = items[offset : offset + limit]
+        elif s.startswith("SELECT id::text AS id, question_index, draft_text, edited_text FROM answers"):
+            org, doc_id = params
+            self._results = [
+                {"id": a["id"], "question_index": a["question_index"], "draft_text": a.get("draft_text"), "edited_text": None}
+                for a in self.db.answers.values()
+                if a["org_id"] == org and a["questionnaire_doc_id"] == doc_id
+            ]
+        elif s.startswith("DELETE FROM claims"):
+            pass
+        elif s.startswith("INSERT INTO claims"):
+            pass
+        elif s.startswith("INSERT INTO claim_evidence"):
+            pass
+        elif s.startswith("UPDATE answers SET detail_mode"):
+            aid, org = params[-2], params[-1]
+            if aid in self.db.answers and self.db.answers[aid]["org_id"] == org:
+                self.db.answers[aid]["draft_text"] = params[1]
+                self.db.answers[aid]["answer_status"] = params[2]
+                self.db.answers[aid]["risk_level"] = params[3]
+        elif s.startswith("INSERT INTO audit_log"):
+            self.db.audit_log.append({"params": params})
+        elif s.startswith("INSERT INTO tasks"):
+            tid = str(uuid.uuid4())
+            self.db.tasks[tid] = {"id": tid, "org_id": params[0], "status": "OPEN", "title": params[2] if len(params) > 2 else "Task"}
+            self._results = [{"id": tid, "answer_id": params[1], "task_type": "EVIDENCE_GAP", "title": "Need SOC 2", "missing_evidence": "Upload SOC 2", "suggested_owner_dept": "Security", "priority": "HIGH", "status": "OPEN", "created_at": datetime.now(timezone.utc)}]
+        elif "SELECT response_text FROM llm_cache" in s:
+            pass
+        elif "SELECT cache_key, response_text FROM llm_cache" in s:
+            self._results = []
+        elif s.startswith("INSERT INTO llm_cache"):
+            pass
+        elif "FROM tasks t" in s or "UPDATE tasks" in s:
+            pass
+        elif "SELECT id::text AS id FROM answers WHERE id = %s AND org_id = %s" in s:
+            aid, org = params
+            a = self.db.answers.get(aid)
+            self._results = [{"id": aid}] if (a and a["org_id"] == org) else []
+        elif s.startswith("SELECT (SELECT COUNT(*) FROM answers"):
+            org = params[0]
+            self._results = [{
+                "needs_review": 0, "stale_answers": 0, "unsupported_claims": 0,
+                "expired_evidence": 0, "commitments": 0,
+                "open_tasks": sum(1 for t in self.db.tasks.values() if t["org_id"] == org),
+                "unassigned_tasks": 0, "failed_jobs": 0,
+            }]
+        elif "FROM jobs WHERE org_id = %s AND status IN ('queued', 'running')" in s:
+            self._results = []
+        elif "UPDATE document_versions" in s or "UPDATE documents" in s:
+            pass
+        elif "INSERT INTO passages" in s:
+            self.db.passages.append({"org_id": params[0], "text": params[4]})
+        elif "FROM passages p JOIN document_versions" in s:
+            org = params[0]
+            self._results = [
+                {
+                    "id": "p-aes", "document_version_id": "v1", "document_id": "d1",
+                    "doc_title": "Encryption Standard", "doc_category": "policy",
+                    "page_or_section": "Section 2",
+                    "text": "Production databases are encrypted at rest with AES-256 and keys are rotated every 90 days.",
+                    "text_hash": "h1", "embedding": None, "scope_tag": "Production databases only",
+                    "evidence_date": None, "expiry_date": None, "validity_period": None,
+                    "contains_injection_warning": False,
+                }
+            ] if org == "org-a" else []
+
+    def fetchone(self):
+        return self._results[0] if self._results else None
+
+    def fetchall(self):
+        return list(self._results)
+
+
+class TestPhase5AuthJobsPagination(unittest.TestCase):
+    def setUp(self):
+        reset_rate_limiter()
+        invalidate_user_cache()
+        invalidate_org_cache("org-a")
+        invalidate_org_cache("org-b")
+        self.db = _FakeDB()
+        admin_id = str(uuid.uuid4())
+        rev_id = str(uuid.uuid4())
+        org_b_id = str(uuid.uuid4())
+        self.db.users[admin_id] = {
+            "id": admin_id, "org_id": "org-a", "email": "admin@orga.io",
+            "name": "Alice Admin", "role": "admin",
+            "password_hash": hash_password("AdminPass123!"), "is_active": True,
+        }
+        self.db.users[rev_id] = {
+            "id": rev_id, "org_id": "org-a", "email": "rev@orga.io",
+            "name": "Bob Reviewer", "role": "reviewer",
+            "password_hash": hash_password("RevPass123!"), "is_active": True,
+        }
+        self.db.users[org_b_id] = {
+            "id": org_b_id, "org_id": "org-b", "email": "admin@orgb.io",
+            "name": "Carol OrgB", "role": "admin",
+            "password_hash": hash_password("OrgBPass123!"), "is_active": True,
+        }
+        self.admin_id = admin_id
+        self.rev_id = rev_id
+        self.org_b_id = org_b_id
+
+    def test_01_scrypt_password_hashing_and_hmac_tokens(self):
+        h1 = hash_password("SuperSecret99!")
+        h2 = hash_password("SuperSecret99!")
+        self.assertNotEqual(h1, h2)  # per-user random salt
+        self.assertTrue(h1.startswith("scrypt$"))
+        self.assertTrue(verify_password("SuperSecret99!", h1))
+        self.assertFalse(verify_password("WrongPass", h1))
+
+        tok, ttl = create_access_token(
+            user_id="u1", org_id="org-a", role="reviewer", user_name="Bob", email="rev@orga.io"
+        )
+        self.assertGreater(ttl, 0)
+        decoded = verify_access_token(tok)
+        self.assertIsNotNone(decoded)
+        self.assertEqual(decoded["org_id"], "org-a")
+        self.assertEqual(decoded["role"], "reviewer")
+
+        # Tampered token rejected
+        body, sig = tok.split(".")
+        tampered = f"{body[:-1]}X.{sig}"
+        self.assertIsNone(verify_access_token(tampered))
+
+        # Expired token rejected
+        exp_tok, _ = create_access_token(
+            user_id="u1", org_id="org-a", role="admin", user_name="Alice", email="admin@orga.io", ttl_seconds=-10
+        )
+        self.assertIsNone(verify_access_token(exp_tok))
+
+    def test_02_wrong_role_login_rejected_and_rate_limited(self):
+        with patch("app.main.get_conn", return_value=self.db):
+            # Correct password, wrong role -> generic 401
+            with self.assertRaises(HTTPException) as ctx_err:
+                login(LoginRequest(email="rev@orga.io", password="RevPass123!", role="admin"), _DummyRequest())
+            self.assertEqual(ctx_err.exception.status_code, 401)
+            self.assertEqual(ctx_err.exception.detail, "Invalid credentials.")
+
+            # Unknown email -> exact same generic 401 (no user enumeration)
+            with self.assertRaises(HTTPException) as ctx_err2:
+                login(LoginRequest(email="nobody@orga.io", password="x", role="admin"), _DummyRequest())
+            self.assertEqual(ctx_err2.exception.status_code, 401)
+            self.assertEqual(ctx_err2.exception.detail, "Invalid credentials.")
+
+            # 5 failures trigger 429 rate limit
+            for _ in range(5):
+                with self.assertRaises(HTTPException):
+                    login(LoginRequest(email="admin@orga.io", password="bad", role="admin"), _DummyRequest())
+            with self.assertRaises(HTTPException) as rate_err:
+                login(LoginRequest(email="admin@orga.io", password="AdminPass123!", role="admin"), _DummyRequest())
+            self.assertEqual(rate_err.exception.status_code, 429)
+
+    def test_03_reviewer_gets_403_on_admin_endpoints_and_can_create_task(self):
+        rev_tok, _ = create_access_token(
+            user_id=self.rev_id, org_id="org-a", role="reviewer", user_name="Bob", email="rev@orga.io"
+        )
+        with patch("app.security.get_conn", return_value=self.db), patch("app.main.get_conn", return_value=self.db):
+            rev_ctx = get_request_context(authorization=f"Bearer {rev_tok}")
+            self.assertEqual(rev_ctx.role, "reviewer")
+            self.assertEqual(rev_ctx.org_id, "org-a")
+
+            # Admin-only endpoints return 403 for reviewer
+            for call in [
+                lambda: run_questionnaire_pipeline("q1", ctx=rev_ctx),
+                lambda: update_task("t1", TaskUpdateRequest(status="RESOLVED"), ctx=rev_ctx),
+                lambda: export_questionnaire_excel("q1", ctx=rev_ctx),
+                lambda: export_audit_csv("q1", ctx=rev_ctx),
+                lambda: simulate_impact(WhatIfRequest(hypothetical_change="Move to Singapore"), ctx=rev_ctx),
+                lambda: list_users(ctx=rev_ctx),
+                lambda: create_user(CreateUserRequest(email="new@orga.io", name="New", password="Password123!"), ctx=rev_ctx),
+            ]:
+                with self.assertRaises(HTTPException) as err:
+                    call()
+                self.assertEqual(err.exception.status_code, 403)
+
+            # Reviewer CAN create an evidence request task
+            t = create_task(
+                TaskCreateRequest(title="Missing SOC 2", missing_evidence="Upload SOC 2 Type II report"),
+                ctx=rev_ctx,
+            )
+            self.assertEqual(t["status"], "OPEN")
+
+    def test_04_org_isolation_and_deactivated_user_rejected(self):
+        org_a_tok, _ = create_access_token(
+            user_id=self.admin_id, org_id="org-a", role="admin", user_name="Alice", email="admin@orga.io"
+        )
+        org_b_tok, _ = create_access_token(
+            user_id=self.org_b_id, org_id="org-b", role="admin", user_name="Carol", email="admin@orgb.io"
+        )
+        ans_id = str(uuid.uuid4())
+        self.db.answers[ans_id] = {
+            "id": ans_id, "org_id": "org-b", "questionnaire_doc_id": "qb",
+            "question_index": 1, "question_text": "Org B secret question",
+            "answer_status": "DRAFTED", "risk_level": "LOW",
+        }
+        with patch("app.security.get_conn", return_value=self.db), patch("app.main.get_conn", return_value=self.db):
+            ctx_a = get_request_context(authorization=f"Bearer {org_a_tok}")
+            ctx_b = get_request_context(authorization=f"Bearer {org_b_tok}")
+
+            # Org A cannot read Org B's answer
+            with self.assertRaises(HTTPException) as err:
+                get_answer_detail(ans_id, ctx=ctx_a)
+            self.assertEqual(err.exception.status_code, 404)
+
+            # Admin deactivates reviewer -> reviewer token rejected with 401
+            rev_tok, _ = create_access_token(
+                user_id=self.rev_id, org_id="org-a", role="reviewer", user_name="Bob", email="rev@orga.io"
+            )
+            update_user(self.rev_id, UpdateUserRequest(is_active=False), ctx=ctx_a)
+            with self.assertRaises(HTTPException) as err_deact:
+                get_request_context(authorization=f"Bearer {rev_tok}")
+            self.assertEqual(err_deact.exception.status_code, 401)
+
+    def test_05_background_job_progress_failure_isolation_cancel_and_resume(self):
+        # Seed 3 questions for org-a
+        q_doc = str(uuid.uuid4())
+        q_ids = []
+        for idx, qtxt in enumerate([
+            "How often are encryption keys rotated?",
+            "Fail this question on first pass",
+            "Are production databases encrypted with AES-256?",
+        ], start=1):
+            aid = str(uuid.uuid4())
+            q_ids.append(aid)
+            self.db.answers[aid] = {
+                "id": aid, "org_id": "org-a", "questionnaire_doc_id": q_doc,
+                "question_index": idx, "question_text": qtxt,
+                "answer_status": "PENDING", "risk_level": "MEDIUM",
+            }
+
+        def fail_q2_hook(row):
+            if "Fail this question" in row["question_text"]:
+                raise RuntimeError("Simulated LLM outage on Q2")
+
+        with patch("app.jobs.get_conn", return_value=self.db), \
+             patch("app.pipeline.get_conn", return_value=self.db), \
+             patch("app.jobs.load_active_org_passages", side_effect=lambda o: self.db.cursor().execute("FROM passages p JOIN document_versions", (o,)) or self.db.passages or [{
+                 "id": "p-aes", "document_version_id": "v1", "document_id": "d1",
+                 "doc_title": "Encryption Standard", "doc_category": "policy",
+                 "page_or_section": "Section 2",
+                 "text": "Production databases are encrypted at rest with AES-256 and keys are rotated every 90 days.",
+                 "text_hash": "h1", "embedding": [0.1] * 384, "scope_tag": "Production databases only",
+                 "evidence_date": None, "expiry_date": None, "validity_period": None,
+                 "contains_injection_warning": False,
+             }]):
+            # Embed the dummy passage properly
+            from app.embeddings import embed_texts
+            vec = embed_texts(["Section 2\nProduction databases are encrypted at rest with AES-256 and keys are rotated every 90 days."])[0]
+            with patch("app.jobs.load_active_org_passages", return_value=[{
+                "id": "p-aes", "document_version_id": "v1", "document_id": "d1",
+                "doc_title": "Encryption Standard", "doc_category": "policy",
+                "page_or_section": "Section 2",
+                "text": "Production databases are encrypted at rest with AES-256 and keys are rotated every 90 days.",
+                "text_hash": "h1", "embedding": vec, "scope_tag": "Production databases only",
+                "evidence_date": None, "expiry_date": None, "validity_period": None,
+                "contains_injection_warning": False,
+            }]):
+                job = enqueue_questionnaire_job(
+                    org_id="org-a", doc_id=q_doc, detail_mode="concise",
+                    actor_name="Alice", actor_role="admin", question_runner_hook=fail_q2_hook,
+                )
+                for _ in range(120):
+                    if self.db.jobs[job["id"]]["status"] in ("done", "failed"):
+                        break
+                    time.sleep(0.05)
+
+                j_done = self.db.jobs[job["id"]]
+                self.assertEqual(j_done["status"], "done", j_done)
+                self.assertEqual(j_done["done"], 2)  # Q1 & Q3 succeeded despite Q2 failing!
+                self.assertEqual(j_done["failed"], 1)
+                self.assertEqual(j_done["failed_ids"], [q_ids[1]])
+
+                # Retry-failed completes the remaining Q2
+                enqueue_questionnaire_job(
+                    org_id="org-a", doc_id=q_doc, detail_mode="concise",
+                    actor_name="Alice", actor_role="admin", retry_failed_job_id=job["id"],
+                )
+                for _ in range(120):
+                    if self.db.jobs[job["id"]]["status"] in ("done", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(self.db.jobs[job["id"]]["status"], "done", self.db.jobs[job["id"]])
+                self.assertEqual(self.db.jobs[job["id"]]["done"], 3)
+                self.assertEqual(self.db.jobs[job["id"]]["failed"], 0)
+
+                # Cancel & orphan recovery
+                self.db.jobs[job["id"]]["status"] = "running"
+                cancelled = request_job_cancel(job["id"])
+                self.assertEqual(cancelled["status"], "cancelled")
+                self.db.jobs[job["id"]]["status"] = "running"
+                mark_orphaned_jobs_failed()
+                self.assertEqual(self.db.jobs[job["id"]]["status"], "failed")
+
+    def test_06_slim_pagination_and_summary(self):
+        q_doc = str(uuid.uuid4())
+        for i in range(1, 8):
+            aid = f"ans-{i}"
+            self.db.answers[aid] = {
+                "id": aid, "org_id": "org-a", "questionnaire_doc_id": q_doc,
+                "question_index": i, "question_text": f"Question {i}",
+                "answer_status": "DRAFTED", "risk_level": "LOW",
+                "draft_text": "Long detailed draft text " * 20,
+            }
+        ctx = RequestContext(user_id=self.admin_id, org_id="org-a", role="admin", user_name="Alice", email="admin@orga.io")
+        with patch("app.main.get_conn", return_value=self.db):
+            page1 = list_questionnaire_answers(q_doc, limit=3, offset=0, sort="index", ctx=ctx)
+            self.assertEqual(page1["total"], 7)
+            self.assertEqual(len(page1["items"]), 3)
+            # Slim list rows must NOT ship full draft_text or auditor_findings blobs
+            self.assertNotIn("draft_text", page1["items"][0])
+            self.assertNotIn("auditor_findings", page1["items"][0])
+
+            summ = get_summary(ctx=ctx)
+            self.assertIn("counts", summ)
+            self.assertIn("active_jobs", summ)
+
+    def test_07_document_job_invalidates_passage_cache(self):
+        from pathlib import Path
+        import tempfile
+        _ORG_INDEX_CACHE["org-a"] = [{"id": "stale-passage"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            doc_path = Path(tmp) / "policy.txt"
+            doc_path.write_text("MFA is mandatory for all production SSH access.", encoding="utf-8")
+            with patch("app.jobs.get_conn", return_value=self.db):
+                job = enqueue_document_job(
+                    org_id="org-a",
+                    doc_id=str(uuid.uuid4()),
+                    version_id=str(uuid.uuid4()),
+                    dest_path=doc_path,
+                    safe_name="policy.txt",
+                    file_hash="abc123",
+                    is_new_version=False,
+                    old_version_id=None,
+                    doc_title="Access Policy",
+                    new_ver_num=1,
+                    actor_name="Alice",
+                    actor_role="admin",
+                )
+                for _ in range(50):
+                    if self.db.jobs[job["id"]]["status"] == "done":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(self.db.jobs[job["id"]]["status"], "done")
+                self.assertNotIn("org-a", _ORG_INDEX_CACHE)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,451 @@
+import React, { useMemo, useState } from 'react';
+import { apiRequest } from '../api/client.js';
+import { useResource } from '../hooks/useResource.js';
+import {
+  Button,
+  Drawer,
+  EmptyState,
+  ErrorPanel,
+  Skeleton,
+  StatusChip,
+} from '../components/ui.jsx';
+
+const PAGE_SIZE = 25;
+
+export function RiskCenterPage({ user, navigate, pushToast }) {
+  const isAdmin = user?.role === 'admin';
+  const [tab, setTab] = useState('claims'); // claims | commitments | audit
+  const [claimStatus, setClaimStatus] = useState('');
+  const [claimOffset, setClaimOffset] = useState(0);
+  const [selectedClaimId, setSelectedClaimId] = useState('');
+
+  const [riskFilter, setRiskFilter] = useState('');
+  const [commitOffset, setCommitOffset] = useState(0);
+  const [creatingTaskId, setCreatingTaskId] = useState('');
+
+  const [auditEntity, setAuditEntity] = useState('');
+  const [auditOffset, setAuditOffset] = useState(0);
+
+  const claimsUrl = `/api/claims?limit=${PAGE_SIZE}&offset=${claimOffset}${
+    claimStatus ? `&status=${encodeURIComponent(claimStatus)}` : ''
+  }`;
+  const commitsUrl = `/api/commitments?limit=${PAGE_SIZE}&offset=${commitOffset}${
+    riskFilter ? `&risk_class=${encodeURIComponent(riskFilter)}` : ''
+  }`;
+  const auditUrl = `/api/audit-log?limit=${PAGE_SIZE}&offset=${auditOffset}${
+    auditEntity ? `&entity_type=${encodeURIComponent(auditEntity)}` : ''
+  }`;
+
+  const claimsRes = useResource(
+    tab === 'claims' ? claimsUrl : null,
+    (signal) => apiRequest(claimsUrl, { signal }),
+    { enabled: tab === 'claims' }
+  );
+  const commitsRes = useResource(
+    tab === 'commitments' ? commitsUrl : null,
+    (signal) => apiRequest(commitsUrl, { signal }),
+    { enabled: tab === 'commitments' }
+  );
+  const auditRes = useResource(
+    tab === 'audit' ? auditUrl : null,
+    (signal) => apiRequest(auditUrl, { signal }),
+    { enabled: tab === 'audit' }
+  );
+  const claimDetailRes = useResource(
+    selectedClaimId ? `/api/claims/${selectedClaimId}` : null,
+    (signal) => apiRequest(`/api/claims/${selectedClaimId}`, { signal }),
+    { enabled: Boolean(selectedClaimId) }
+  );
+
+  const claimsData = claimsRes.data || { items: [], total: 0 };
+  const commitsData = commitsRes.data || { items: [], total: 0 };
+  const auditData = auditRes.data || { items: [], total: 0 };
+
+  const groupedCommitments = useMemo(() => {
+    const groups = {};
+    for (const c of commitsData.items || []) {
+      const key = c.commitment_type || 'GENERAL';
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(c);
+    }
+    return Object.entries(groups);
+  }, [commitsData.items]);
+
+  async function assignCommitmentTask(item) {
+    setCreatingTaskId(item.answer_id);
+    try {
+      await apiRequest('/api/tasks', {
+        method: 'POST',
+        body: {
+          answer_id: item.answer_id,
+          task_type: 'COMMITMENT_SIGN_OFF',
+          title: `Sign-off: ${item.commitment_type} on Q${item.question_index}`,
+          missing_evidence: item.explanation || item.extracted_statement,
+          suggested_owner_dept: item.recommended_reviewer || 'Security / Legal',
+          priority: item.risk_class || 'HIGH',
+        },
+      });
+      pushToast(`Created sign-off task for Q${item.question_index}.`, 'success');
+    } catch (err) {
+      pushToast(err.message || 'Could not create task.', 'error');
+    } finally {
+      setCreatingTaskId('');
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-xl font-semibold text-white">Risk Center</h1>
+        <p className="text-xs text-slate-400">
+          Inspect claim verification verdicts, non-overridable commitment firewalls, and immutable audit logs.
+        </p>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+        {[
+          { id: 'claims', label: 'Atomic Claims' },
+          { id: 'commitments', label: 'Commitment Firewall' },
+          ...(isAdmin ? [{ id: 'audit', label: 'Audit Log' }] : []),
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`px-3.5 py-2 rounded-lg text-sm font-medium cursor-pointer min-h-[44px] sm:min-h-[36px] ${
+              tab === t.id
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Claims Tab */}
+      {tab === 'claims' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {['', 'SUPPORTED', 'PARTIALLY_SUPPORTED', 'UNSUPPORTED', 'CONTRADICTED', 'EXPIRED'].map((s) => (
+              <button
+                key={s || 'ALL'}
+                type="button"
+                onClick={() => {
+                  setClaimStatus(s);
+                  setClaimOffset(0);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer ${
+                  claimStatus === s
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-900 border border-slate-800 text-slate-300'
+                }`}
+              >
+                {s || 'All Statuses'}
+              </button>
+            ))}
+          </div>
+
+          {claimsRes.error && <ErrorPanel message={claimsRes.error} onRetry={claimsRes.refresh} />}
+          {claimsRes.loading && !claimsData.items.length && <Skeleton rows={4} />}
+          {!claimsRes.loading && !claimsData.items.length && (
+            <EmptyState title="No claims match this filter" />
+          )}
+
+          <div className="space-y-3 md:hidden">
+            {claimsData.items.map((c) => (
+              <div key={c.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-blue-400">Q{c.question_index}</span>
+                  <StatusChip status={c.status} />
+                </div>
+                <div className="text-sm text-white">{c.claim_text}</div>
+                <div className="text-xs text-slate-400">{c.doc_title || 'No source matched'}</div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button size="sm" variant="secondary" onClick={() => setSelectedClaimId(c.id)}>
+                    Inspect Evidence
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => navigate(`#/review/${c.answer_id}`)}>
+                    Open Answer
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {claimsData.items.length > 0 && (
+            <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">Question</th>
+                    <th className="px-4 py-3">Atomic Claim</th>
+                    <th className="px-4 py-3">Verdict</th>
+                    <th className="px-4 py-3">Evidence</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {claimsData.items.map((c) => (
+                    <tr key={c.id} className="hover:bg-slate-800/40">
+                      <td className="px-4 py-3 text-blue-400 font-medium whitespace-nowrap">
+                        Q{c.question_index}
+                      </td>
+                      <td className="px-4 py-3 text-slate-200 max-w-md">{c.claim_text}</td>
+                      <td className="px-4 py-3">
+                        <StatusChip status={c.status} />
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-400">
+                        <div>{c.doc_title || 'Unmatched'}</div>
+                        {c.page_or_section && <div>{c.page_or_section}</div>}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                        <Button size="sm" variant="secondary" onClick={() => setSelectedClaimId(c.id)}>
+                          Evidence
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => navigate(`#/review/${c.answer_id}`)}>
+                          Review
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <PaginationFooter
+            offset={claimOffset}
+            limit={PAGE_SIZE}
+            total={claimsData.total}
+            onChange={setClaimOffset}
+          />
+        </div>
+      )}
+
+      {/* Commitments Tab */}
+      {tab === 'commitments' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {['', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((r) => (
+              <button
+                key={r || 'ALL'}
+                type="button"
+                onClick={() => {
+                  setRiskFilter(r);
+                  setCommitOffset(0);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer ${
+                  riskFilter === r
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-900 border border-slate-800 text-slate-300'
+                }`}
+              >
+                {r || 'All Risks'}
+              </button>
+            ))}
+          </div>
+
+          {commitsRes.error && <ErrorPanel message={commitsRes.error} onRetry={commitsRes.refresh} />}
+          {commitsRes.loading && !commitsData.items.length && <Skeleton rows={4} />}
+          {!commitsRes.loading && !commitsData.items.length && (
+            <EmptyState title="No commitment flags match this filter" />
+          )}
+
+          {groupedCommitments.map(([type, items]) => (
+            <div key={type} className="space-y-2.5">
+              <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                {type.replaceAll('_', ' ')} ({items.length})
+              </div>
+              <div className="space-y-2">
+                {items.map((c, idx) => (
+                  <div
+                    key={`${c.answer_id}-${idx}`}
+                    className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-blue-400">Q{c.question_index}</span>
+                        <StatusChip status={c.risk_class} />
+                        {!c.override_allowed && (
+                          <StatusChip status="CRITICAL" label="Non-overridable" />
+                        )}
+                      </div>
+                      <div className="text-sm text-white">{c.extracted_statement}</div>
+                      <div className="text-xs text-slate-400">
+                        Reviewer: {c.recommended_reviewer} · {c.explanation}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={creatingTaskId === c.answer_id}
+                        onClick={() => assignCommitmentTask(c)}
+                      >
+                        Create Task
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => navigate(`#/review/${c.answer_id}`)}>
+                        Review
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+
+          <PaginationFooter
+            offset={commitOffset}
+            limit={PAGE_SIZE}
+            total={commitsData.total}
+            onChange={setCommitOffset}
+          />
+        </div>
+      )}
+
+      {/* Audit Log Tab */}
+      {tab === 'audit' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2">
+            {['', 'answer', 'document', 'questionnaire', 'task', 'user'].map((e) => (
+              <button
+                key={e || 'ALL'}
+                type="button"
+                onClick={() => {
+                  setAuditEntity(e);
+                  setAuditOffset(0);
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer ${
+                  auditEntity === e
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-900 border border-slate-800 text-slate-300'
+                }`}
+              >
+                {e || 'All Events'}
+              </button>
+            ))}
+          </div>
+
+          {auditRes.error && <ErrorPanel message={auditRes.error} onRetry={auditRes.refresh} />}
+          {auditRes.loading && !auditData.items.length && <Skeleton rows={4} />}
+          {!auditRes.loading && !auditData.items.length && <EmptyState title="No audit events found" />}
+
+          <div className="space-y-2 md:hidden">
+            {auditData.items.map((a) => (
+              <div key={a.id} className="bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-white">{a.action}</span>
+                  <span className="text-slate-400">{a.entity_type}</span>
+                </div>
+                <div className="text-slate-400">
+                  {a.actor} ({a.actor_role}) · {new Date(a.created_at).toLocaleString()}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {auditData.items.length > 0 && (
+            <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="px-4 py-3">Timestamp</th>
+                    <th className="px-4 py-3">Entity</th>
+                    <th className="px-4 py-3">Action</th>
+                    <th className="px-4 py-3">Actor</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {auditData.items.map((a) => (
+                    <tr key={a.id} className="hover:bg-slate-800/40">
+                      <td className="px-4 py-3 text-xs text-slate-400 whitespace-nowrap">
+                        {new Date(a.created_at).toLocaleString()}
+                      </td>
+                      <td className="px-4 py-3 text-slate-300">{a.entity_type}</td>
+                      <td className="px-4 py-3 text-white font-medium">{a.action}</td>
+                      <td className="px-4 py-3 text-xs text-slate-300">
+                        {a.actor} ({a.actor_role})
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <PaginationFooter
+            offset={auditOffset}
+            limit={PAGE_SIZE}
+            total={auditData.total}
+            onChange={setAuditOffset}
+          />
+        </div>
+      )}
+
+      {/* Claim Evidence Drawer */}
+      <Drawer
+        open={Boolean(selectedClaimId)}
+        onClose={() => setSelectedClaimId('')}
+        title="Claim Evidence Detail"
+        side="right"
+      >
+        {claimDetailRes.loading && <Skeleton rows={3} />}
+        {claimDetailRes.data?.claim && (
+          <div className="space-y-4 text-xs">
+            <div className="space-y-1">
+              <div className="text-slate-400 uppercase font-semibold">Claim</div>
+              <div className="text-sm text-white">{claimDetailRes.data.claim.claim_text}</div>
+              <StatusChip status={claimDetailRes.data.claim.status} />
+            </div>
+            {claimDetailRes.data.claim.rationale && (
+              <div className="space-y-1">
+                <div className="text-slate-400 uppercase font-semibold">Why this verdict</div>
+                <div className="text-slate-300">{claimDetailRes.data.claim.rationale}</div>
+              </div>
+            )}
+            <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1">
+              <div className="text-slate-400 font-semibold">
+                {claimDetailRes.data.claim.doc_title || 'No source document'} ·{' '}
+                {claimDetailRes.data.claim.page_or_section || '—'}
+              </div>
+              <div className="text-slate-200 whitespace-pre-wrap">
+                {claimDetailRes.data.claim.passage_text || 'No passage text recorded.'}
+              </div>
+            </div>
+          </div>
+        )}
+      </Drawer>
+    </div>
+  );
+}
+
+function PaginationFooter({ offset, limit, total, onChange }) {
+  if (!total || total <= limit) return null;
+  const page = Math.floor(offset / limit) + 1;
+  const pages = Math.ceil(total / limit);
+  return (
+    <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+      <span>
+        Showing {offset + 1}–{Math.min(offset + limit, total)} of {total}
+      </span>
+      <div className="flex gap-2">
+        <Button size="sm" variant="secondary" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>
+          Previous
+        </Button>
+        <span className="self-center px-2">
+          Page {page} / {pages}
+        </span>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={offset + limit >= total}
+          onClick={() => onChange(offset + limit)}
+        >
+          Next
+        </Button>
+      </div>
+    </div>
+  );
+}

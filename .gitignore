@@ -6,6 +6,7 @@ node_modules/
 backend/.venv/
 backend/.pytest_cache/
 backend/storage/
+storage/
 frontend/dist/
 frontend/node_modules/
 __pycache__/

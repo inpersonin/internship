@@ -1,0 +1,19 @@
+name: Keep Backend Warm (Best-Effort)
+
+on:
+  schedule:
+    # Ping /api/health every 10 minutes to reduce Hugging Face & Neon cold starts (best-effort)
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping backend health endpoint
+        env:
+          API_BASE: ${{ vars.VITE_API_BASE_URL }}
+        run: |
+          TARGET="${API_BASE:-https://inpersonin-internship.hf.space}/api/health"
+          echo "Pinging $TARGET"
+          curl -fsS --max-time 25 "$TARGET" || echo "Warm-up ping failed (best-effort; continuing)"

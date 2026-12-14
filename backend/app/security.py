@@ -1,42 +1,81 @@
-"""Security utilities: file validation, demo role headers, and untrusted-doc guards."""
+"""Security utilities: verified token auth, RBAC, file validation, and untrusted-doc guards."""
 
 import hashlib
 import re
 from pathlib import Path
+from typing import Optional
+
 from fastapi import Header, HTTPException, UploadFile
 from pydantic import BaseModel
 
+from app.auth import (
+    cache_user_status,
+    get_cached_user_status,
+    verify_access_token,
+)
 from app.config import settings
+from app.db import get_conn
 
 
 class RequestContext(BaseModel):
+    user_id: str
     org_id: str
-    role: str  # "admin" | "reviewer" — demo role switch, not real authentication
+    role: str  # "admin" | "reviewer"
     user_name: str
+    email: str
 
 
 def get_request_context(
-    x_org_id: str = Header(default="clouddesk", alias="X-Org-Id"),
-    x_role: str = Header(default="admin", alias="X-Role"),
-    x_user: str = Header(default="Demo Admin", alias="X-User"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
 ) -> RequestContext:
-    """Extract workspace org, demo role, and user identity.
+    """Derive org_id, role, and user exclusively from the verified HMAC Bearer token.
 
-    NOTE: X-Role is a demo role switch for hackathon evaluation, NOT real authentication.
+    Never trusts X-Org-Id, X-Role, or X-User headers.
     """
-    org_id = re.sub(r"[^a-zA-Z0-9_-]", "", x_org_id.strip()) or "clouddesk"
-    role = x_role.strip().lower()
-    if role not in {"admin", "reviewer"}:
-        raise HTTPException(status_code=400, detail="X-Role must be 'admin' or 'reviewer'.")
-    user_name = x_user.strip()[:120] or ("Demo Admin" if role == "admin" else "Demo Reviewer")
-    return RequestContext(org_id=org_id, role=role, user_name=user_name)
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="Authentication required.")
+
+    token = authorization.split(" ", 1)[1].strip()
+    payload = verify_access_token(token)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+
+    user_id = str(payload["sub"])
+    cached = get_cached_user_status(user_id)
+    if cached is None:
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT is_active, role, org_id FROM users WHERE id = %s",
+                    (user_id,),
+                )
+                row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=401, detail="Invalid session user.")
+        cache_user_status(user_id, bool(row["is_active"]), row["role"], row["org_id"])
+        is_active, role, org_id = bool(row["is_active"]), row["role"], row["org_id"]
+    else:
+        is_active, role, org_id = cached
+
+    if not is_active:
+        raise HTTPException(status_code=401, detail="Account is deactivated.")
+    if role != payload.get("role") or org_id != payload.get("org_id"):
+        raise HTTPException(status_code=401, detail="Session privileges changed; sign in again.")
+
+    return RequestContext(
+        user_id=user_id,
+        org_id=org_id,
+        role=role,
+        user_name=str(payload.get("name") or payload.get("email") or "User")[:120],
+        email=str(payload.get("email") or ""),
+    )
 
 
 def require_admin(ctx: RequestContext) -> None:
     if ctx.role != "admin":
         raise HTTPException(
             status_code=403,
-            detail="Admin role required for this action (demo role switch).",
+            detail="Admin privileges required for this action.",
         )
 
 
@@ -106,7 +145,6 @@ def wrap_untrusted_evidence(passages: list[dict]) -> str:
     """Wrap retrieved passages in strict XML data delimiters so models treat them as data only."""
     blocks = []
     for p in passages:
-        # Strip any closing tag attempts inside untrusted text
         safe_text = (p.get("text") or "").replace("</untrusted_evidence>", "[/untrusted_evidence]")
         blocks.append(
             f'<passage id="{p.get("id", "")}" doc="{p.get("doc_title", "")}" '

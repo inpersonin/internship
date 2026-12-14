@@ -1,0 +1,813 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { apiRequest } from '../api/client.js';
+import { useResource } from '../hooks/useResource.js';
+import {
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  ErrorPanel,
+  ProgressBar,
+  Skeleton,
+  StatusChip,
+} from '../components/ui.jsx';
+
+const FILTERS = [
+  { id: '', label: 'All' },
+  { id: 'needs_review', label: 'Needs Review' },
+  { id: 'unsupported', label: 'Unsupported' },
+  { id: 'contradicted', label: 'Contradicted' },
+  { id: 'expired', label: 'Expired' },
+  { id: 'high_risk', label: 'High Risk' },
+  { id: 'stale', label: 'Stale' },
+  { id: 'approved', label: 'Approved' },
+];
+
+export default function ReviewerPage({ user, route, navigate, pushToast }) {
+  const isAdmin = user?.role === 'admin';
+  const initialFilter = route.query.get('filter') || '';
+  const [selectedQId, setSelectedQId] = useState(route.query.get('q') || '');
+  const [filter, setFilter] = useState(initialFilter);
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [offset, setOffset] = useState(0);
+  const limit = 50;
+
+  const [selectedId, setSelectedId] = useState(route.param || '');
+  const [expandedClaimId, setExpandedClaimId] = useState('');
+  const [editText, setEditText] = useState('');
+  const [overrideReason, setOverrideReason] = useState('');
+  const [busyAction, setBusyAction] = useState('');
+  const [rejectModalOpen, setRejectModalOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [evidenceModalOpen, setEvidenceModalOpen] = useState(false);
+  const [evidenceDesc, setEvidenceDesc] = useState('');
+  const [helpOpen, setHelpOpen] = useState(false);
+
+  const editBoxRef = useRef(null);
+
+  useEffect(() => {
+    const f = route.query.get('filter');
+    if (f !== null && f !== filter) {
+      setFilter(f);
+      setOffset(0);
+    }
+  }, [route.full]);
+
+  useEffect(() => {
+    if (route.param && route.param !== selectedId) {
+      setSelectedId(route.param);
+    }
+  }, [route.param]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setOffset(0);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchInput]);
+
+  const { data: qList } = useResource(
+    `questionnaires:${user?.org_id}`,
+    (signal) => apiRequest('/api/questionnaires', { signal })
+  );
+
+  useEffect(() => {
+    if (!selectedQId && qList?.length > 0) {
+      setSelectedQId(qList[0].id);
+    }
+  }, [qList, selectedQId]);
+
+  const listKey = selectedQId
+    ? `answers:${selectedQId}:${filter}:${search}:${offset}`
+    : '';
+  const {
+    data: listData,
+    loading: listLoading,
+    error: listError,
+    refresh: refreshList,
+    setData: setListData,
+  } = useResource(
+    listKey,
+    (signal) => {
+      const qs = new URLSearchParams({ sort: 'risk', limit: String(limit), offset: String(offset) });
+      if (filter) qs.set('status_filter', filter);
+      if (search) qs.set('search', search);
+      return apiRequest(`/api/questionnaires/${selectedQId}/answers?${qs.toString()}`, { signal });
+    },
+    { enabled: Boolean(selectedQId) }
+  );
+
+  const items = listData?.items || [];
+
+  const {
+    data: detailData,
+    loading: detailLoading,
+    error: detailError,
+    refresh: refreshDetail,
+    setData: setDetailData,
+  } = useResource(
+    selectedId ? `answer-detail:${selectedId}` : '',
+    (signal) => apiRequest(`/api/answers/${selectedId}`, { signal }),
+    { enabled: Boolean(selectedId) }
+  );
+
+  useEffect(() => {
+    const ans = detailData?.answer;
+    if (ans) {
+      setEditText(ans.edited_text || ans.draft_text || '');
+      setOverrideReason('');
+      setExpandedClaimId('');
+    }
+  }, [detailData?.answer?.id, detailData?.answer?.draft_text, detailData?.answer?.edited_text]);
+
+  const selectAnswer = useCallback(
+    (id) => {
+      setSelectedId(id);
+      navigate(id ? `/review/${id}` : '/review');
+    },
+    [navigate]
+  );
+
+  const advanceToNext = useCallback(
+    (currentId, listItems) => {
+      const idx = listItems.findIndex((x) => x.id === currentId);
+      if (idx >= 0 && idx + 1 < listItems.length) {
+        selectAnswer(listItems[idx + 1].id);
+      }
+    },
+    [selectAnswer]
+  );
+
+  const activeAns = detailData?.answer;
+  const originalText = (activeAns?.edited_text || activeAns?.draft_text || '').trim();
+  const isDirty = Boolean(activeAns && editText.trim() !== originalText);
+  const claims = detailData?.claims || [];
+  const commFlags = activeAns?.commitment_flags || [];
+  const hasCriticalCommitment = commFlags.some((f) => f.risk_class === 'CRITICAL');
+  const isBlocked = Boolean(
+    activeAns &&
+      (['HIGH', 'CRITICAL'].includes(activeAns.risk_level) ||
+        activeAns.answer_status === 'INSUFFICIENT_EVIDENCE')
+  );
+
+  async function handleSaveEdit() {
+    if (!activeAns || !editText.trim()) return null;
+    setBusyAction('edit');
+    try {
+      const res = await apiRequest(`/api/answers/${activeAns.id}`, {
+        method: 'PATCH',
+        body: { edited_text: editText.trim() },
+      });
+      setListData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((it) =>
+                it.id === activeAns.id
+                  ? {
+                      ...it,
+                      answer_status: res.answer_status,
+                      risk_level: res.risk.risk_level,
+                      auditor_verdict: res.auditor.verdict,
+                      has_edit: true,
+                    }
+                  : it
+              ),
+            }
+          : prev
+      );
+      await refreshDetail();
+      pushToast('Edit saved and re-verified across claims, firewall, and auditor.', 'success');
+      return res;
+    } catch (err) {
+      pushToast(err.message, 'error');
+      return null;
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  async function handleApproveOrEditApprove(overrideBlocked = false) {
+    if (!activeAns) return;
+    if (isDirty) {
+      const editRes = await handleSaveEdit();
+      if (!editRes) return;
+      const nowBlocked =
+        ['HIGH', 'CRITICAL'].includes(editRes.risk.risk_level) ||
+        editRes.answer_status === 'INSUFFICIENT_EVIDENCE';
+      if (nowBlocked && !overrideBlocked) {
+        pushToast(
+          `Saved edit, but approval is still blocked (${editRes.risk.risk_level} risk). Review updated claims below.`,
+          'info'
+        );
+        return;
+      }
+    }
+
+    const prevList = listData;
+    setBusyAction(overrideBlocked ? 'override' : 'approve');
+    // Optimistic list update
+    setListData((prev) =>
+      prev
+        ? {
+            ...prev,
+            reviewed_count:
+              prev.items.find((x) => x.id === activeAns.id && !['APPROVED', 'REJECTED'].includes(x.answer_status))
+                ? (prev.reviewed_count || 0) + 1
+                : prev.reviewed_count,
+            items: prev.items.map((it) =>
+              it.id === activeAns.id ? { ...it, answer_status: 'APPROVED' } : it
+            ),
+          }
+        : prev
+    );
+
+    try {
+      await apiRequest(`/api/answers/${activeAns.id}/review`, {
+        method: 'POST',
+        body: {
+          decision: 'APPROVED',
+          override_blocked: overrideBlocked,
+          override_reason: overrideBlocked ? overrideReason.trim() : null,
+        },
+      });
+      pushToast(`Q${activeAns.question_index} approved.`, 'success');
+      setDetailData((prev) =>
+        prev ? { ...prev, answer: { ...prev.answer, answer_status: 'APPROVED' } } : prev
+      );
+      advanceToNext(activeAns.id, items);
+    } catch (err) {
+      setListData(prevList);
+      pushToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  async function handleRejectSubmit() {
+    if (!activeAns) return;
+    const prevList = listData;
+    setBusyAction('reject');
+    setListData((prev) =>
+      prev
+        ? {
+            ...prev,
+            reviewed_count:
+              prev.items.find((x) => x.id === activeAns.id && !['APPROVED', 'REJECTED'].includes(x.answer_status))
+                ? (prev.reviewed_count || 0) + 1
+                : prev.reviewed_count,
+            items: prev.items.map((it) =>
+              it.id === activeAns.id ? { ...it, answer_status: 'REJECTED' } : it
+            ),
+          }
+        : prev
+    );
+    try {
+      await apiRequest(`/api/answers/${activeAns.id}/review`, {
+        method: 'POST',
+        body: {
+          decision: 'REJECTED',
+          notes: rejectReason.trim() || 'Rejected during review',
+        },
+      });
+      setRejectModalOpen(false);
+      setRejectReason('');
+      pushToast(`Q${activeAns.question_index} rejected.`, 'info');
+      advanceToNext(activeAns.id, items);
+    } catch (err) {
+      setListData(prevList);
+      pushToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  async function handleRequestEvidence() {
+    if (!activeAns || !evidenceDesc.trim()) return;
+    setBusyAction('evidence');
+    try {
+      await apiRequest('/api/tasks', {
+        method: 'POST',
+        body: {
+          answer_id: activeAns.id,
+          task_type: 'EVIDENCE_GAP',
+          title: `Missing Evidence for Q${activeAns.question_index}: ${activeAns.question_text.slice(0, 70)}`,
+          missing_evidence: evidenceDesc.trim(),
+          suggested_owner_dept: 'Security & Compliance',
+          priority: activeAns.risk_level === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
+        },
+      });
+      setEvidenceModalOpen(false);
+      setEvidenceDesc('');
+      pushToast('Evidence request task created for Admin.', 'success');
+    } catch (err) {
+      pushToast(err.message, 'error');
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  // Keyboard shortcuts: J/K next/prev, A approve, R reject, E edit, ? help
+  useEffect(() => {
+    const onKey = (e) => {
+      const tag = (e.target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey || e.altKey) {
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setHelpOpen((o) => !o);
+      } else if (e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        if (!items.length) return;
+        const idx = items.findIndex((x) => x.id === selectedId);
+        const next = idx < 0 ? items[0] : items[Math.min(items.length - 1, idx + 1)];
+        if (next) selectAnswer(next.id);
+      } else if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (!items.length) return;
+        const idx = items.findIndex((x) => x.id === selectedId);
+        const prev = idx <= 0 ? items[0] : items[idx - 1];
+        if (prev) selectAnswer(prev.id);
+      } else if (e.key.toLowerCase() === 'a' && activeAns && !isBlocked && !hasCriticalCommitment) {
+        e.preventDefault();
+        handleApproveOrEditApprove(false);
+      } else if (e.key.toLowerCase() === 'r' && activeAns) {
+        e.preventDefault();
+        setRejectModalOpen(true);
+      } else if (e.key.toLowerCase() === 'e' && activeAns) {
+        e.preventDefault();
+        editBoxRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [items, selectedId, activeAns, isBlocked, hasCriticalCommitment, selectAnswer]);
+
+  const blockingReasons = useMemo(() => {
+    if (!activeAns) return [];
+    const out = [];
+    if (activeAns.answer_status === 'INSUFFICIENT_EVIDENCE') {
+      out.push('No supporting evidence exists in the knowledge base. Request evidence or upload a document before approving.');
+    }
+    if (hasCriticalCommitment) {
+      out.push('Contains a CRITICAL contractual commitment that contradicts or exceeds your documented baseline. Edit the wording first (non-overridable).');
+    }
+    for (const c of claims) {
+      if (['UNSUPPORTED', 'CONTRADICTED', 'EXPIRED', 'SCOPE_MISMATCH'].includes(c.status)) {
+        out.push(`Claim "${c.claim_text.slice(0, 70)}..." is ${c.status}: ${c.rationale}`);
+      }
+    }
+    if (activeAns.auditor_verdict === 'FAILED' && activeAns.auditor_findings?.suggested_correction) {
+      out.push(`Auditor guidance: ${activeAns.auditor_findings.suggested_correction}`);
+    }
+    return out;
+  }, [activeAns, claims, hasCriticalCommitment]);
+
+  const showMobileDetail = Boolean(selectedId);
+
+  return (
+    <div className="space-y-4">
+      {/* Top Bar: Questionnaire, Progress, Search, Filter Chips */}
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
+            <select
+              aria-label="Active questionnaire"
+              value={selectedQId}
+              onChange={(e) => {
+                setSelectedQId(e.target.value);
+                setOffset(0);
+                selectAnswer('');
+              }}
+              className="min-h-[44px] sm:min-h-[36px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm max-w-full"
+            >
+              {(qList || []).map((q) => (
+                <option key={q.id} value={q.id}>
+                  {q.title} ({q.total_questions} Qs)
+                </option>
+              ))}
+            </select>
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Search questions..."
+              aria-label="Search questions"
+              className="min-h-[44px] sm:min-h-[36px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm flex-1 min-w-[180px]"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setHelpOpen(true)}>
+              Shortcuts (?)
+            </Button>
+            <Button size="sm" variant="secondary" onClick={refreshList}>
+              Refresh
+            </Button>
+          </div>
+        </div>
+
+        <ProgressBar
+          value={listData?.reviewed_count || 0}
+          total={Math.max(1, listData?.all_total || 1)}
+          label="Review progress"
+          rightLabel={`${listData?.reviewed_count || 0} of ${listData?.all_total || 0} reviewed`}
+        />
+
+        <div className="flex flex-wrap gap-1.5">
+          {FILTERS.map((f) => (
+            <button
+              key={f.id || 'all'}
+              onClick={() => {
+                setFilter(f.id);
+                setOffset(0);
+              }}
+              className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer min-h-[36px] ${
+                filter === f.id
+                  ? 'bg-blue-600 border-blue-500 text-white'
+                  : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {listError && <ErrorPanel message={listError} onRetry={refreshList} />}
+
+      {/* Two-pane layout on desktop; two-screen navigation on mobile */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Left Queue */}
+        <div className={`lg:col-span-5 space-y-2.5 ${showMobileDetail ? 'hidden lg:block' : 'block'}`}>
+          {listLoading && !listData ? (
+            <Skeleton rows={6} />
+          ) : items.length === 0 ? (
+            <EmptyState
+              title="No questions match this filter"
+              description="Try clearing the search query or switching filter chips."
+            />
+          ) : (
+            <div className="space-y-2 max-h-[70vh] overflow-y-auto pr-1">
+              {items.map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => selectAnswer(item.id)}
+                  className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
+                    selectedId === item.id
+                      ? 'bg-slate-800 border-blue-500'
+                      : 'bg-slate-900 border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-xs font-semibold text-blue-400">Q{item.question_index}</span>
+                    <div className="flex flex-wrap gap-1">
+                      <StatusChip status={item.answer_status} />
+                      <StatusChip status={item.risk_level} />
+                      {item.validity_status !== 'CURRENT' && <StatusChip status={item.validity_status} />}
+                    </div>
+                  </div>
+                  <div className="text-sm text-slate-100 line-clamp-2">{item.question_text}</div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Pagination */}
+          {(listData?.total || 0) > limit && (
+            <div className="flex items-center justify-between pt-2 text-xs text-slate-400">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={offset === 0}
+                onClick={() => setOffset(Math.max(0, offset - limit))}
+              >
+                Previous
+              </Button>
+              <span>
+                Showing {offset + 1}–{Math.min(offset + limit, listData.total)} of {listData.total}
+              </span>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={offset + limit >= listData.total}
+                onClick={() => setOffset(offset + limit)}
+              >
+                Next
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {/* Right Detail Pane */}
+        <div className={`lg:col-span-7 ${showMobileDetail ? 'block' : 'hidden lg:block'}`}>
+          {!selectedId ? (
+            <EmptyState
+              title="Select a question from the queue"
+              description="Inspect claim-level evidence, risk explanations, commitment flags, and approve or edit answers. Press ? for keyboard shortcuts."
+            />
+          ) : detailLoading && !activeAns ? (
+            <Skeleton rows={5} />
+          ) : detailError && !activeAns ? (
+            <ErrorPanel message={detailError} onRetry={refreshDetail} />
+          ) : activeAns ? (
+            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 sm:p-5 space-y-5">
+              <div className="flex items-center justify-between gap-2 lg:hidden">
+                <Button size="sm" variant="secondary" onClick={() => selectAnswer('')}>
+                  ← Back to queue
+                </Button>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-slate-400">
+                    Q{activeAns.question_index} · {activeAns.sheet_name} Row {activeAns.row_index}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <StatusChip status={activeAns.answer_status} />
+                    <StatusChip status={activeAns.risk_level} />
+                    <StatusChip status={activeAns.validity_status} />
+                  </div>
+                </div>
+                <h3 className="text-base font-semibold text-white">{activeAns.question_text}</h3>
+              </div>
+
+              {/* Historical Approval vs Stale Validity */}
+              {(detailData?.approvals || []).length > 0 && activeAns.validity_status !== 'CURRENT' && (
+                <div className="bg-red-950/60 border border-red-800 rounded-xl p-3 text-xs space-y-1">
+                  <div className="font-semibold text-red-200">
+                    Historical Approval Preserved, Current Answer Stale ({activeAns.validity_status})
+                  </div>
+                  <div className="text-red-300">
+                    Originally approved by {detailData.approvals[0].approver_name} at{' '}
+                    {detailData.approvals[0].risk_at_approval} risk. Revalidate before exporting.
+                  </div>
+                </div>
+              )}
+
+              {/* Blocked Guidance */}
+              {isBlocked && blockingReasons.length > 0 && (
+                <div className="bg-amber-950/50 border border-amber-700/70 rounded-xl p-3.5 text-xs space-y-1.5">
+                  <div className="font-semibold text-amber-200">Why Approval Is Blocked &amp; How to Fix</div>
+                  <ul className="list-disc pl-4 space-y-1 text-amber-100/90">
+                    {blockingReasons.map((r, i) => (
+                      <li key={i}>{r}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Editable Answer Box */}
+              <div className="space-y-2">
+                <label htmlFor="answer-editor" className="block text-xs text-slate-400">
+                  Draft / Edited Response (saving re-runs claim verification, commitment firewall, and auditor)
+                </label>
+                <textarea
+                  id="answer-editor"
+                  ref={editBoxRef}
+                  rows={4}
+                  value={editText}
+                  onChange={(e) => setEditText(e.target.value)}
+                  placeholder="INSUFFICIENT EVIDENCE — no fabricated answer generated."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-sm text-slate-100"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={busyAction === 'edit'}
+                    disabled={!editText.trim()}
+                    onClick={handleSaveEdit}
+                  >
+                    Save &amp; Re-Verify
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setEvidenceDesc(`Provide authoritative evidence for Q${activeAns.question_index}: ${activeAns.question_text}`);
+                      setEvidenceModalOpen(true);
+                    }}
+                  >
+                    Request Evidence
+                  </Button>
+                </div>
+              </div>
+
+              {/* Claim Chips (click to expand exact passage) */}
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-300">
+                  Atomic Claims ({claims.length}) — click a claim to inspect its passage
+                </div>
+                {claims.length === 0 ? (
+                  <p className="text-xs text-slate-400">No claims decomposed (insufficient evidence).</p>
+                ) : (
+                  <div className="space-y-2">
+                    {claims.map((c) => {
+                      const expanded = expandedClaimId === c.id;
+                      return (
+                        <div key={c.id} className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedClaimId(expanded ? '' : c.id)}
+                            className="w-full text-left p-3 flex items-start justify-between gap-2 hover:bg-slate-900/70 cursor-pointer"
+                          >
+                            <span className="text-xs text-slate-100 font-medium">{c.claim_text}</span>
+                            <StatusChip status={c.status} />
+                          </button>
+                          {expanded && (
+                            <div className="px-3 pb-3 pt-1 border-t border-slate-800/80 text-xs space-y-1.5">
+                              <div className="text-slate-300">{c.rationale}</div>
+                              {c.doc_title ? (
+                                <div className="bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                                  <div className="text-blue-300 font-semibold">
+                                    {c.doc_title} · {c.page_or_section}
+                                  </div>
+                                  <div className="text-slate-400">
+                                    Evidence Date: {c.evidence_date || '—'} · Expiry: {c.expiry_date || '—'} · Scope:{' '}
+                                    {c.applicable_scope || 'Unspecified'}
+                                  </div>
+                                  <p className="text-slate-200 whitespace-pre-wrap pt-1">{c.passage_text}</p>
+                                </div>
+                              ) : (
+                                <div className="text-red-300">No backing passage linked to this claim.</div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Commitment Flags */}
+              {commFlags.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-red-300">
+                    Commitment Firewall — Potential Commitments for Human Review (Not Legal Advice)
+                  </div>
+                  {commFlags.map((f, i) => (
+                    <div key={i} className="bg-red-950/40 border border-red-800/70 rounded-xl p-3 text-xs space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-red-200">
+                          {f.commitment_type} · Reviewer: {f.recommended_reviewer}
+                        </span>
+                        <StatusChip status={f.risk_class} label={`${f.risk_class}${!f.override_allowed ? ' (No Override)' : ''}`} />
+                      </div>
+                      <div className="text-slate-200">{f.explanation}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Second-Pass Auditor */}
+              {activeAns.auditor_findings?.verdict && (
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-200">
+                      Second-Pass Auditor ({activeAns.auditor_findings.auditor_model})
+                    </span>
+                    <StatusChip status={activeAns.auditor_findings.verdict} />
+                  </div>
+                  <div className="text-slate-300">{activeAns.auditor_findings.challenge}</div>
+                  {activeAns.auditor_findings.suggested_correction && (
+                    <div className="text-amber-300">
+                      Suggested fix: {activeAns.auditor_findings.suggested_correction}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Consistency Flags */}
+              {(activeAns.consistency_flags || []).length > 0 && (
+                <div className="bg-amber-950/40 border border-amber-700/60 rounded-xl p-3 text-xs text-amber-200 space-y-1">
+                  <div className="font-semibold">Cross-Answer Consistency Warning</div>
+                  {activeAns.consistency_flags.map((cf, i) => (
+                    <div key={i}>
+                      {cf.topic} (conflicts with Q{cf.conflicts_with_question_index}): {cf.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Approve / Override / Reject Footer */}
+              <div className="pt-3 border-t border-slate-800 space-y-3">
+                {isBlocked && !hasCriticalCommitment && isAdmin && (
+                  <input
+                    value={overrideReason}
+                    onChange={(e) => setOverrideReason(e.target.value)}
+                    placeholder="Admin override rationale (logged permanently to audit trail)"
+                    className="w-full min-h-[44px] sm:min-h-[36px] bg-slate-950 border border-amber-700/70 rounded-lg px-3 py-1.5 text-xs"
+                  />
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="success"
+                    loading={busyAction === 'approve'}
+                    disabled={hasCriticalCommitment || (isBlocked && !isDirty)}
+                    onClick={() => handleApproveOrEditApprove(false)}
+                  >
+                    {isDirty ? 'Edit & Approve' : 'Approve'}
+                  </Button>
+                  {isBlocked && !hasCriticalCommitment && isAdmin && (
+                    <Button
+                      variant="warning"
+                      loading={busyAction === 'override'}
+                      disabled={!overrideReason.trim()}
+                      onClick={() => handleApproveOrEditApprove(true)}
+                    >
+                      Admin Override &amp; Approve
+                    </Button>
+                  )}
+                  <Button variant="danger" onClick={() => setRejectModalOpen(true)}>
+                    Reject
+                  </Button>
+                </div>
+              </div>
+
+              {(detailData?.approvals || []).length > 0 && (
+                <div className="pt-3 border-t border-slate-800 text-xs space-y-1">
+                  <div className="font-semibold text-slate-300">Immutable Historical Approval Record</div>
+                  {detailData.approvals.map((ap) => (
+                    <div key={ap.id} className="text-slate-400">
+                      {ap.decision} by <span className="text-slate-200">{ap.approver_name}</span> ({ap.approver_role})
+                      {ap.was_override ? ` [OVERRIDE: ${ap.override_reason}]` : ''} · Risk: {ap.risk_at_approval}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {/* Reject Reason Dialog */}
+      <ConfirmDialog
+        open={rejectModalOpen}
+        title={`Reject Q${activeAns?.question_index || ''}`}
+        confirmLabel="Confirm Reject"
+        variant="danger"
+        loading={busyAction === 'reject'}
+        onCancel={() => setRejectModalOpen(false)}
+        onConfirm={handleRejectSubmit}
+        body={
+          <div className="space-y-2">
+            <p className="text-xs text-slate-400">Provide a brief rejection reason for the audit trail.</p>
+            <textarea
+              rows={3}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="e.g., Evidence is expired or contradicts SLA."
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm text-white"
+            />
+          </div>
+        }
+      />
+
+      {/* Request Evidence Dialog */}
+      <ConfirmDialog
+        open={evidenceModalOpen}
+        title="Create Evidence Request Task"
+        confirmLabel="Create Request"
+        variant="primary"
+        loading={busyAction === 'evidence'}
+        onCancel={() => setEvidenceModalOpen(false)}
+        onConfirm={handleRequestEvidence}
+        body={
+          <div className="space-y-2">
+            <p className="text-xs text-slate-400">
+              Describe the missing policy, certificate, or report needed from the Admin team.
+            </p>
+            <textarea
+              rows={3}
+              value={evidenceDesc}
+              onChange={(e) => setEvidenceDesc(e.target.value)}
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm text-white"
+            />
+          </div>
+        }
+      />
+
+      {/* Keyboard Shortcuts Help */}
+      <ConfirmDialog
+        open={helpOpen}
+        title="Reviewer Keyboard Shortcuts"
+        confirmLabel="Got it"
+        onCancel={() => setHelpOpen(false)}
+        onConfirm={() => setHelpOpen(false)}
+        body={
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">J</kbd> Next question</div>
+            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">K</kbd> Previous question</div>
+            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">A</kbd> Approve (when unblocked)</div>
+            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">R</kbd> Reject with reason</div>
+            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">E</kbd> Focus edit box</div>
+            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">?</kbd> Toggle shortcuts</div>
+          </div>
+        }
+      />
+    </div>
+  );
+}

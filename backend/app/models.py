@@ -1,6 +1,6 @@
 """Pydantic schemas for ProofGuard AI API."""
 
-from datetime import date, datetime
+from datetime import date
 from typing import Any, Optional
 from pydantic import BaseModel, Field
 
@@ -8,8 +8,27 @@ from pydantic import BaseModel, Field
 class HealthResponse(BaseModel):
     status: str
     database: str
+    embedding_status: str = "ready"
     models: dict[str, Any]
-    auth_notice: str = "Demo role switch via X-Role / X-User headers — not real authentication."
+    auth_notice: str = "Session authentication via scrypt + HMAC-SHA256 Bearer tokens."
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=200)
+    password: str = Field(..., min_length=1, max_length=200)
+    role: str = Field(..., pattern="^(admin|reviewer)$")
+
+
+class CreateUserRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=200)
+    name: str = Field(..., min_length=1, max_length=120)
+    password: str = Field(..., min_length=8, max_length=200)
+    role: str = Field(default="reviewer", pattern="^(admin|reviewer)$")
+
+
+class UpdateUserRequest(BaseModel):
+    is_active: Optional[bool] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
 
 
 class DocumentMetadataUpdate(BaseModel):
@@ -37,6 +56,15 @@ class AnswerReviewRequest(BaseModel):
     notes: Optional[str] = None
     override_blocked: bool = False
     override_reason: Optional[str] = None
+
+
+class TaskCreateRequest(BaseModel):
+    answer_id: Optional[str] = None
+    task_type: str = Field(default="EVIDENCE_GAP", pattern="^(EVIDENCE_GAP|COMMITMENT_REVIEW|STALE_REVALIDATION)$")
+    title: str = Field(..., min_length=3, max_length=200)
+    missing_evidence: str = Field(..., min_length=5, max_length=2000)
+    suggested_owner_dept: str = Field(default="Security & Compliance", min_length=2, max_length=120)
+    priority: str = Field(default="HIGH", pattern="^(LOW|MEDIUM|HIGH|CRITICAL)$")
 
 
 class TaskUpdateRequest(BaseModel):

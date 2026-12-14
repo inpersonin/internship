@@ -6,6 +6,7 @@ No FAISS, Chroma, pgvector, or external vector database is used.
 import hashlib
 import os
 import re
+import threading
 from typing import Optional
 
 import numpy as np
@@ -13,6 +14,8 @@ import numpy as np
 from app.config import settings
 
 _MODEL_SINGLETON = None
+_MODEL_LOCK = threading.Lock()
+_EMBEDDING_STATUS = "idle"
 _ORG_INDEX_CACHE: dict[str, list[dict]] = {}
 
 # Used only in offline unit tests (EMBEDDING_BACKEND=hash_test) so pytest needs no model weights.
@@ -43,14 +46,51 @@ def _hash_embed(texts: list[str]) -> list[list[float]]:
     return vectors
 
 
-def _get_st_model():
-    global _MODEL_SINGLETON
-    if _MODEL_SINGLETON is None:
-        from sentence_transformers import SentenceTransformer
+def get_embedding_status() -> str:
+    backend = os.getenv("EMBEDDING_BACKEND", "sentence_transformers").strip().lower()
+    if backend == "hash_test":
+        return "hash_test"
+    if _MODEL_SINGLETON is not None:
+        return "ready"
+    return _EMBEDDING_STATUS
 
-        device = os.getenv("EMBEDDING_DEVICE", "cpu")
-        _MODEL_SINGLETON = SentenceTransformer(settings.EMBEDDING_MODEL, device=device)
+
+def _get_st_model():
+    global _MODEL_SINGLETON, _EMBEDDING_STATUS
+    if _MODEL_SINGLETON is not None:
+        return _MODEL_SINGLETON
+    with _MODEL_LOCK:
+        if _MODEL_SINGLETON is None:
+            _EMBEDDING_STATUS = "warming"
+            try:
+                from sentence_transformers import SentenceTransformer
+
+                device = os.getenv("EMBEDDING_DEVICE", "cpu")
+                _MODEL_SINGLETON = SentenceTransformer(settings.EMBEDDING_MODEL, device=device)
+                _EMBEDDING_STATUS = "ready"
+            except ImportError:
+                _EMBEDDING_STATUS = "hash_test"
+                raise
+            except Exception:
+                _EMBEDDING_STATUS = "error"
+                raise
     return _MODEL_SINGLETON
+
+
+def start_embedding_warmup() -> None:
+    """Warm up the sentence-transformer model in a daemon thread on app startup."""
+    backend = os.getenv("EMBEDDING_BACKEND", "sentence_transformers").strip().lower()
+    if backend == "hash_test" or _MODEL_SINGLETON is not None:
+        return
+
+    def _warm():
+        try:
+            _get_st_model()
+        except Exception:
+            pass
+
+    t = threading.Thread(target=_warm, name="embedding-warmup", daemon=True)
+    t.start()
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:

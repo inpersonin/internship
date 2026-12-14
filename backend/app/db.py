@@ -105,7 +105,7 @@ def init_schema() -> None:
     """Apply schema.sql idempotently on startup using the direct (unpooled) connection."""
     with get_conn(direct=True) as conn:
         with conn.cursor() as cur:
-            # Skip DDL locks during rolling container restarts if all 10 tables already exist.
+            # Skip DDL locks during rolling container restarts if all 12 tables and additive columns exist.
             cur.execute(
                 """
                 SELECT COUNT(*) AS cnt
@@ -114,29 +114,41 @@ def init_schema() -> None:
                   AND table_name IN (
                       'documents', 'document_versions', 'passages', 'answers',
                       'claims', 'claim_evidence', 'approvals', 'tasks',
-                      'audit_log', 'llm_cache'
+                      'audit_log', 'llm_cache', 'users', 'jobs'
                   )
                 """
             )
             row = cur.fetchone()
-            if row and row["cnt"] == 10:
+            if row and row["cnt"] == 12:
                 cur.execute(
                     """
-                    SELECT 1
+                    SELECT COUNT(*) AS col_cnt
                     FROM information_schema.columns
                     WHERE table_schema = 'public'
-                      AND table_name = 'document_versions'
-                      AND column_name = 'file_bytes'
+                      AND (
+                        (table_name = 'document_versions' AND column_name = 'file_bytes')
+                        OR (table_name = 'documents' AND column_name = 'status')
+                      )
                     """
                 )
-                if cur.fetchone():
+                col_row = cur.fetchone()
+                if col_row and col_row["col_cnt"] == 2:
                     return
                 cur.execute(
                     "ALTER TABLE document_versions ADD COLUMN IF NOT EXISTS file_bytes BYTEA NULL"
                 )
+                cur.execute(
+                    "ALTER TABLE documents ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'"
+                )
                 return
             sql = SCHEMA_PATH.read_text(encoding="utf-8")
             cur.execute(sql)
+            cur.execute(
+                "ALTER TABLE document_versions ADD COLUMN IF NOT EXISTS file_bytes BYTEA NULL"
+            )
+            cur.execute(
+                "ALTER TABLE documents ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'"
+            )
 
 
 def check_db_health() -> tuple[bool, str]:

@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS documents (
     title TEXT NOT NULL,
     category TEXT NOT NULL DEFAULT 'general',
     filename TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('processing', 'active', 'failed')),
     current_version_id UUID NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -109,6 +110,7 @@ CREATE TABLE IF NOT EXISTS answers (
 
 CREATE INDEX IF NOT EXISTS idx_answers_org_qdoc ON answers (org_id, questionnaire_doc_id, question_index);
 CREATE INDEX IF NOT EXISTS idx_answers_org_status_risk ON answers (org_id, answer_status, risk_level);
+CREATE INDEX IF NOT EXISTS idx_answers_org_qdoc_status_risk ON answers (org_id, questionnaire_doc_id, answer_status, risk_level, question_index);
 
 -- 5. Atomic claims decomposed from an answer
 CREATE TABLE IF NOT EXISTS claims (
@@ -194,6 +196,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_org_status_type ON tasks (org_id, status, task_type);
+CREATE INDEX IF NOT EXISTS idx_tasks_org_status_priority ON tasks (org_id, status, priority, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_org_answer ON tasks (org_id, answer_id);
 
 -- 9. Append-only per-question and system audit trail (stores every original draft, model, prompt version, edit, approval, export)
@@ -228,3 +231,44 @@ CREATE TABLE IF NOT EXISTS llm_cache (
 );
 
 CREATE INDEX IF NOT EXISTS idx_llm_cache_org_key ON llm_cache (org_id, cache_key);
+
+-- 11. Users for real per-account scrypt + HMAC authentication
+CREATE TABLE IF NOT EXISTS users (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'reviewer')),
+    password_hash TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_users_org_role ON users (org_id, role, is_active);
+
+-- 12. Background jobs (questionnaire verification runs & document processing)
+CREATE TABLE IF NOT EXISTS jobs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    org_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('run_questionnaire', 'process_document')),
+    target_id UUID NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued'
+        CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+    total INT NOT NULL DEFAULT 0,
+    done INT NOT NULL DEFAULT 0,
+    failed INT NOT NULL DEFAULT 0,
+    current_label TEXT NULL,
+    counts JSONB NOT NULL DEFAULT '{}'::jsonb,
+    error TEXT NULL,
+    processed_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    failed_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    detail_mode TEXT NOT NULL DEFAULT 'concise',
+    created_by TEXT NULL,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMPTZ NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_org_status ON jobs (org_id, status, kind, created_at DESC);

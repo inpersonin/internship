@@ -3,53 +3,48 @@
 Record this demo locally (`uvicorn` + `vite`) so judging is never blocked by Hugging Face Spaces cold starts or free-tier API rate limits.
 
 ## Pre-Demo Setup (30 seconds before recording)
-1. Terminal 1: `cd backend && uvicorn app.main:app --port 8000`
-2. Terminal 2: `cd frontend && npm run dev`
-3. Terminal 3: `python3 backend/seed_demo.py http://localhost:8000`
-4. Open `http://localhost:5173` in a clean browser window.
+1. Ensure `.env` (or `.env.local`) defines `DATABASE_URL`, `AUTH_SECRET`, `SEED_ADMIN_PASSWORD`, and `SEED_REVIEWER_PASSWORD`.
+2. Terminal 1: `cd backend && uvicorn app.main:app --port 8000`
+3. Terminal 2: `cd frontend && npm run dev`
+4. Terminal 3: `python3 backend/seed_demo.py http://localhost:8000`
+5. Open `http://localhost:5173` in a clean browser window.
 
 ---
 
 ## Beat-by-Beat Script (180 Seconds)
 
-### 0:00 – 0:25 | The Problem & Dashboard
-- Show **Dashboard** (deep-navy enterprise UI) and point out the sidebar:
-  - *"Most RFP AI tools confuse a plausible answer with a verified answer. ProofGuard AI verifies every atomic claim, blocks risky commitments, and tracks change impact."*
-  - Point out the honest model disclosure banner and the `"Demo role switch, not real authentication"` badge.
+### 0:00 – 0:25 | Admin Sign-In, Needs-Attention Home & Async Jobs
+- Sign in on **Login** using **Admin sign-in** (`admin@clouddesk.io`).
+- Show the **Home** dashboard (`#/dashboard`):
+  - *"Most RFP AI tools confuse a plausible answer with a verified answer. ProofGuard AI separates Admin configuration from Reviewer sign-off using salted scrypt passwords and signed Bearer tokens."*
+  - Point out the **"Needs Attention"** action cards linking directly to unsupported claims, expired evidence, stale answers, and unassigned tasks, plus honest model disclosure banners.
 
-### 0:25 – 0:50 | Knowledge Center & Untrusted-Doc Defense
-- Click **Knowledge Center**.
+### 0:25 – 0:50 | Knowledge Base (`#/knowledge`) & Untrusted-Doc Defense
+- Navigate to **Knowledge**.
 - Show the 9 seeded fictional **CloudDesk** documents:
-  - Point to `03_iso27001_certificate_EXPIRED.pdf` (`Expiry: 2025-10-31`, extracted deterministically by regex and admin-editable).
+  - Point to `03_iso27001_certificate_EXPIRED.pdf` (`Expiry: 2025-10-31`, editable via the Metadata & Versions drawer with inline date validation).
   - Point to `01_encryption_standard.docx` (`Scope: Production databases only`).
-  - Point to `09_poisoned_vendor_faq.txt` showing the red `[1 injection warning]` badge.
+  - Point to `09_poisoned_vendor_faq.txt` showing the `[1 Injection]` warning chip.
+- Mention uploading a new document immediately returns HTTP `202` and updates progress live via background job polling.
 
-### 0:50 – 1:35 | Differentiator #1 & #2: Claim-Level Verification + Commitment Firewall
-- Click **Questionnaire Workspace** -> click **Run Full Verification Pipeline**.
-- Show **Q1 ("Is all customer information encrypted with AES-256?")**:
-  - Show the atomic claim panel, 7 transparent sub-scores (no single LLM percentage), and how Python scope enforcement catches overgeneralization beyond `Production databases only`.
-- Show **Q6 ("Do you maintain current ISO 27001 certification?")**:
-  - Show Python expiry check flagging `EXPIRED` (`2025-10-31`) and the second-pass **Auditor** challenging the answer.
-- Show **Q36 ("What uptime percentage do you guarantee?")** or type `"We guarantee 99.99% uptime for all customers"` into the edit box and click **Save Edit & Re-Verify**:
-  - Show **Commitment Firewall** flagging `CRITICAL (Must Edit — No Override)`, explaining the `99.9% Enterprise-tier-only` mismatch, routing to `legal`, labeled `"Potential commitment for human review — not legal advice"`.
-  - Show that the **Approve** and **Admin Override** buttons are disabled until edited!
+### 0:50 – 1:25 | Live Questionnaire Run (`#/questionnaires`)
+- Navigate to **Questionnaires**, choose **ACME 60-Question Security Questionnaire**, toggle `Detail Mode`, and click **Run Verification**.
+- Show the **live job progress panel**: `done / total`, current question label, ETA, failure count, and **Cancel** / **Resume Remaining** / **Retry Failed** controls backed by `ThreadPoolExecutor` + short per-question transactions.
 
-### 1:35 – 2:00 | Unanswerables & Knowledge Gaps
-- Filter Workspace by **Insufficient Evidence**:
-  - Show all 10 unanswerable questions (SOC 2, FedRAMP, HIPAA, Bug Bounty, etc.) flagged `INSUFFICIENT_EVIDENCE` with **zero fabricated answers**—and the poisoned FAQ's prompt injection completely ignored.
-- Click **Knowledge Gaps**:
-  - Show specific evidence-request tasks with suggested department (not owner) and assign an owner as Admin.
+### 1:25 – 2:10 | Role Switch -> Reviewer Sign-In & One-Screen Review Queue (`#/review`)
+- Click **Sign Out** in the sidebar and sign in via **Reviewer sign-in** (`reviewer@clouddesk.io`). Point out that Admin-only pages (`Knowledge`, `Questionnaires`, `Users`) are hidden and return `403` if probed.
+- Stay in **Review Queue** (sorted CRITICAL -> HIGH -> MEDIUM -> LOW, filter chips, `J/K/A/R/E/?` shortcuts, mobile two-screen support):
+  - Open **Q1 ("AES-256")**: click a claim chip to expand the exact retrieved passage (`Production databases only`), evidence date, scope, and verdict rationale.
+  - Open **Q6 ("ISO 27001")**: show Python date check flagging `EXPIRED` (`2025-10-31`) and blocking approval until remediated.
+  - Edit an answer to claim `"We guarantee 99.99% uptime for all customers"` and click **Edit & Re-Check**:
+    - **Commitment Firewall** flags `CRITICAL (Non-overridable)`, explains the `99.9% Enterprise-tier-only` mismatch, routes to `legal`, and keeps **Approve** disabled.
+  - Filter **Insufficient Evidence** (`INSUFFICIENT_EVIDENCE`), show zero fabricated answers, and click **Request Evidence** to open a remediation task.
+  - Click **Approve** on a clean answer and show automatic advance to the next item.
 
-### 2:00 – 2:35 | Differentiator #3: Change Impact (What-If + Re-Upload)
-- Click **Change Impact**:
-  - Run **What-If Simulator**: `"Hosting moves from Mumbai to Singapore"`.
-  - Point out the `[SIMULATED]` badge, affected passages, dependent answers with concrete reasons, and independent answers (`TLS 1.3`, password length) with no detected dependency.
-  - Mention that re-uploading a modified subprocessor register (`OBSERVED`) diffs passages and marks approved answers `STALE_SOURCE_CHANGED` while keeping the original `approvals` record immutable.
-
-### 2:35 – 3:00 | Approval-Gated Format-Preserving Excel Export & Close
-- Click **Audit & Export**:
-  - Click **Export Filled XLSX** and open the downloaded file briefly in Excel/LibreOffice:
-    - Merged title banners, section dividers, vertically merged rows, styles, and buyer columns `A–D` are 100% preserved.
-    - Approved answers populate cleanly; unapproved/insufficient questions are never fabricated.
-  - Click **Export Audit CSV** to show per-claim lineage and approver timestamps.
-  - Close: *"20 automated tests pass covering all 11 must-pass scenarios, with an honest 60-question Plain-RAG vs ProofGuard evaluation in the repo."*
+### 2:10 – 3:00 | Tasks Resolution, Change Impact (`#/impact`), & Approval-Gated Export
+- Sign back in as **Admin** (`admin@clouddesk.io`):
+  - Briefly open **Risk Center** (`#/risk`) tabs (`Atomic Claims`, grouped `Commitment Firewall`, `Audit Log`) and **Tasks** (`#/tasks`) showing owner/priority assignment + resolve-with-evidence upload.
+  - Open **Impact** (`#/impact`) and run the **What-If Simulator** (`"Hosting moves from Mumbai to Singapore"`), highlighting `[SIMULATED Only — Never alters approvals]` vs `[OBSERVED]` version diff.
+  - Return to **Questionnaires** and click **Export Approved Excel** + **Export Audit CSV**:
+    - Open the downloaded `.xlsx` to verify merged headers, formatting, and cols `A–D` are intact, with unapproved/insufficient rows safely marked and never fabricated.
+  - Close: *"27 automated backend tests pass (plus smoke_e2e.py and responsive UI checks at 360px, 768px, and 1280px)."*
