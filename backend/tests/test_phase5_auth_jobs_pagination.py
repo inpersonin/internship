@@ -414,7 +414,7 @@ class _FakeCursor:
                 a["detail_mode"] = dmode
                 a["answer_status"] = "VERIFYING"
                 a["risk_level"] = "MEDIUM"
-                a["auditor_verdict"] = "PENDING"
+                a["auditor_verdict"] = None
                 a["commitment_flags"] = []
                 a["attestation_info"] = _json.loads(att_json)
         elif s.startswith("UPDATE answers SET edited_text = %s, answer_status = %s"):
@@ -1182,7 +1182,7 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
             self.assertEqual(res["answer_status"], "VERIFYING")
             # Immediate transaction must clear stale LOW/PASSED/claims/commitment_flags
             self.assertEqual(self.db.answers[aid]["risk_level"], "MEDIUM")
-            self.assertEqual(self.db.answers[aid]["auditor_verdict"], "PENDING")
+            self.assertIsNone(self.db.answers[aid]["auditor_verdict"])
             self.assertEqual(self.db.answers[aid]["commitment_flags"], [])
             self.assertEqual([c for c in self.db.claims.values() if c["answer_id"] == aid], [])
             mid_gate.set()

@@ -1279,7 +1279,7 @@ def edit_answer(
                     validity_status = 'CURRENT',
                     risk_level = 'MEDIUM',
                     risk_explanation = 'Verification in progress for updated response.',
-                    auditor_verdict = 'PENDING',
+                    auditor_verdict = NULL,
                     auditor_findings = '{}'::jsonb,
                     commitment_flags = '[]'::jsonb,
                     attestation_info = %s::jsonb,

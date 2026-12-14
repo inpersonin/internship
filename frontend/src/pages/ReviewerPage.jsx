@@ -410,7 +410,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                 edited_text: nextText,
                 answer_status: 'VERIFYING',
                 risk_level: 'MEDIUM',
-                auditor_verdict: 'PENDING',
+                auditor_verdict: null,
                 auditor_findings: {},
                 commitment_flags: [],
               },
