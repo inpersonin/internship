@@ -1226,6 +1226,21 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
             self.assertTrue(self.db.jobs[job1["id"]]["counts"].get("superseded"))
             self.assertEqual(self.db.answers[aid]["edited_text"], "newer final edit")
 
+        # 429 / transient error from live LLM in verify_claim falls back cleanly to lexical check
+        from app.claim_verifier import _judge_textual_support
+        failing_llm = type("FailingLLM", (), {
+            "provider": "gemini",
+            "complete": staticmethod(lambda *a, **k: (_ for _ in ()).throw(RuntimeError("HTTP 429"))),
+        })()
+        sup, rationale = _judge_textual_support(
+            "Production customer databases are encrypted with AES-256.",
+            {"text": "All production customer databases are encrypted at rest with AES-256.", "similarity_score": 0.65, "page_or_section": "Encryption"},
+            failing_llm,
+            "org-a",
+        )
+        self.assertEqual(sup, "SUPPORTS")
+        self.assertIn("grounded", rationale.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

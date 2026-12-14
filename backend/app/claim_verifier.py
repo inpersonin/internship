@@ -211,13 +211,16 @@ def _judge_textual_support(
     if llm_client is not None and llm_client.provider != "mock":
         sys_p = load_prompt("verify_claim")
         user_p = f"CLAIM: {claim_text}\n\n{wrap_untrusted_evidence([best_passage])}"
-        res = llm_client.complete(sys_p, user_p, org_id=org_id, task_hint="verify_claim")
         try:
+            res = llm_client.complete(sys_p, user_p, org_id=org_id, task_hint="verify_claim")
             parsed = json.loads(re.search(r"\{.*\}", res["text"], re.S).group(0))
             sup = parsed.get("support", "UNSUPPORTED").upper()
-            if sup in {"SUPPORTS", "PARTIAL", "UNSUPPORTED", "CONTRADICTS"}:
+            if sup in {"SUPPORTS", "PARTIAL", "UNSUPPORTED", "CONTRADICTS", "CONTRADICTED"}:
+                if sup == "CONTRADICTED":
+                    sup = "CONTRADICTS"
                 return sup, parsed.get("rationale", "Judged by LLM against retrieved passage.")
         except Exception:
+            # Fall back to deterministic grounded lexical check on free-tier 429/timeout or non-JSON
             pass
 
     # 3. Deterministic lexical support check (used by mock LLM and as fallback)
