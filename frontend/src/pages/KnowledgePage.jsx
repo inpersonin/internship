@@ -9,9 +9,22 @@ import {
   ProgressBar,
   Skeleton,
   StatusChip,
+  formatLabel,
 } from '../components/ui.jsx';
 
 const CATEGORIES = ['security', 'privacy', 'infrastructure', 'compliance', 'sla', 'general'];
+
+function formatDiffSummary(diff) {
+  if (!diff) return '';
+  if (typeof diff === 'string') return diff.trim();
+  if (typeof diff !== 'object') return String(diff);
+  const entries = Object.entries(diff).filter(([, v]) => v !== null && v !== undefined && v !== '');
+  if (!entries.length) return '';
+  if (typeof diff.summary === 'string' && diff.summary.trim()) return diff.summary.trim();
+  return entries
+    .map(([k, v]) => `${formatLabel(k)}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+    .join(' · ');
+}
 
 export function KnowledgePage({ pushToast }) {
   const [file, setFile] = useState(null);
@@ -199,7 +212,7 @@ export function KnowledgePage({ pushToast }) {
             >
               {CATEGORIES.map((c) => (
                 <option key={c} value={c}>
-                  {c}
+                  {formatLabel(c)}
                 </option>
               ))}
             </select>
@@ -253,7 +266,7 @@ export function KnowledgePage({ pushToast }) {
                 <div>
                   <div className="text-sm font-semibold text-white">{doc.title}</div>
                   <div className="text-xs text-slate-400">
-                    {doc.category} · v{doc.version_number} · {doc.passage_count} passages
+                    {formatLabel(doc.category)} · v{doc.version_number} · {doc.passage_count} passages
                   </div>
                 </div>
                 <StatusChip status={doc.doc_status === 'processing' ? 'PROCESSING' : doc.status || 'ACTIVE'} />
@@ -296,7 +309,7 @@ export function KnowledgePage({ pushToast }) {
                   <td className="px-4 py-3">
                     <div className="font-medium text-white">{doc.title}</div>
                     <div className="text-xs text-slate-400">
-                      {doc.category} · {doc.filename}
+                      {formatLabel(doc.category)} · {doc.filename}
                     </div>
                   </td>
                   <td className="px-4 py-3">
@@ -356,7 +369,7 @@ export function KnowledgePage({ pushToast }) {
                 >
                   {CATEGORIES.map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      {formatLabel(c)}
                     </option>
                   ))}
                 </select>
@@ -420,19 +433,23 @@ export function KnowledgePage({ pushToast }) {
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">
                 Version History
               </div>
+              {versionsRes.error && <ErrorPanel message={versionsRes.error} onRetry={versionsRes.refresh} />}
               {versionsRes.loading && <Skeleton rows={2} />}
-              {versions.map((v) => (
-                <div key={v.id} className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-white">v{v.version_number}</span>
-                    <StatusChip status={v.status} />
+              {versions.map((v) => {
+                const diffText = formatDiffSummary(v.diff_summary);
+                return (
+                  <div key={v.id} className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-white">v{v.version_number}</span>
+                      <StatusChip status={v.status} />
+                    </div>
+                    <div className="text-slate-400">
+                      {formatLabel(v.change_type || 'INITIAL')} · Exp: {v.expiry_date || '—'}
+                    </div>
+                    {diffText && <div className="text-slate-300 pt-1 break-words">{diffText}</div>}
                   </div>
-                  <div className="text-slate-400">
-                    {v.change_type || 'INITIAL'} · Exp: {v.expiry_date || '—'}
-                  </div>
-                  {v.diff_summary && <div className="text-slate-300 pt-1">{v.diff_summary}</div>}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

@@ -48,6 +48,28 @@ export function clearSession() {
   saveSession('', null);
 }
 
+function formatErrorDetail(detail, fallback) {
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((d) => {
+        if (typeof d === 'string') return d;
+        if (d && typeof d === 'object') {
+          const loc = Array.isArray(d.loc) ? d.loc.slice(1).join('.') : '';
+          return loc && d.msg ? `${loc}: ${d.msg}` : d.msg || JSON.stringify(d);
+        }
+        return String(d);
+      })
+      .filter(Boolean);
+    return msgs.length ? msgs.join('; ') : fallback;
+  }
+  if (typeof detail === 'object') {
+    return detail.message || detail.msg || detail.error || JSON.stringify(detail);
+  }
+  return String(detail);
+}
+
 export async function apiRequest(
   path,
   { method = 'GET', body, isForm = false, signal, auth = true } = {}
@@ -78,7 +100,7 @@ export async function apiRequest(
     let detail = `HTTP ${res.status}`;
     try {
       const data = await res.json();
-      detail = data.detail || detail;
+      detail = formatErrorDetail(data?.detail ?? data?.message, detail);
     } catch {
       // ignore non-JSON errors
     }

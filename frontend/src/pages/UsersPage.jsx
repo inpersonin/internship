@@ -3,6 +3,7 @@ import { apiRequest } from '../api/client.js';
 import { useResource } from '../hooks/useResource.js';
 import {
   Button,
+  ConfirmDialog,
   EmptyState,
   ErrorPanel,
   Skeleton,
@@ -16,6 +17,8 @@ export function UsersPage({ user: currentUser, pushToast }) {
   const [role, setRole] = useState('reviewer');
   const [creating, setCreating] = useState(false);
   const [togglingId, setTogglingId] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const usersRes = useResource('users', (signal) => apiRequest('/api/users', { signal }));
   const users = useMemo(() => (Array.isArray(usersRes.data) ? usersRes.data : []), [usersRes.data]);
@@ -58,6 +61,21 @@ export function UsersPage({ user: currentUser, pushToast }) {
       pushToast(err.message || 'Could not update account.', 'error');
     } finally {
       setTogglingId('');
+    }
+  }
+
+  async function handleDeleteUser() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await apiRequest(`/api/users/${deleteTarget.id}`, { method: 'DELETE' });
+      pushToast(`Deleted user ${deleteTarget.email}.`, 'success');
+      setDeleteTarget(null);
+      usersRes.refresh();
+    } catch (err) {
+      pushToast(err.message || 'Could not delete user.', 'error');
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -157,17 +175,28 @@ export function UsersPage({ user: currentUser, pushToast }) {
               </div>
               <StatusChip status={u.is_active ? 'ACTIVE' : 'INACTIVE'} />
             </div>
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <StatusChip status={u.role} />
-              <Button
-                size="sm"
-                variant={u.is_active ? 'secondary' : 'success'}
-                loading={togglingId === u.id}
-                disabled={u.id === currentUser.id}
-                onClick={() => toggleActive(u)}
-              >
-                {u.id === currentUser.id ? 'Current Session' : u.is_active ? 'Deactivate' : 'Activate'}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant={u.is_active ? 'secondary' : 'success'}
+                  loading={togglingId === u.id}
+                  disabled={u.id === currentUser.id}
+                  onClick={() => toggleActive(u)}
+                >
+                  {u.id === currentUser.id ? 'Current Session' : u.is_active ? 'Deactivate' : 'Activate'}
+                </Button>
+                {u.id !== currentUser.id && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => setDeleteTarget(u)}
+                  >
+                    Delete
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
         ))}
@@ -199,15 +228,26 @@ export function UsersPage({ user: currentUser, pushToast }) {
                     <StatusChip status={u.is_active ? 'ACTIVE' : 'INACTIVE'} />
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <Button
-                      size="sm"
-                      variant={u.is_active ? 'secondary' : 'success'}
-                      loading={togglingId === u.id}
-                      disabled={u.id === currentUser.id}
-                      onClick={() => toggleActive(u)}
-                    >
-                      {u.id === currentUser.id ? 'Current Session' : u.is_active ? 'Deactivate' : 'Activate'}
-                    </Button>
+                    <div className="inline-flex items-center justify-end gap-2">
+                      <Button
+                        size="sm"
+                        variant={u.is_active ? 'secondary' : 'success'}
+                        loading={togglingId === u.id}
+                        disabled={u.id === currentUser.id}
+                        onClick={() => toggleActive(u)}
+                      >
+                        {u.id === currentUser.id ? 'Current Session' : u.is_active ? 'Deactivate' : 'Activate'}
+                      </Button>
+                      {u.id !== currentUser.id && (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => setDeleteTarget(u)}
+                        >
+                          Delete
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -215,6 +255,24 @@ export function UsersPage({ user: currentUser, pushToast }) {
           </table>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete User Account"
+        confirmLabel="Delete User"
+        variant="danger"
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleDeleteUser}
+        body={
+          deleteTarget ? (
+            <p>
+              Permanently delete <strong className="text-white">{deleteTarget.name}</strong> ({deleteTarget.email})?
+              This immediately revokes their session and removes the account.
+            </p>
+          ) : null
+        }
+      />
     </div>
   );
 }

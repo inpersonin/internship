@@ -8,6 +8,7 @@ import {
   ErrorPanel,
   Skeleton,
   StatusChip,
+  formatLabel,
 } from '../components/ui.jsx';
 
 export function TasksPage({ navigate, pushToast }) {
@@ -90,6 +91,7 @@ export function TasksPage({ navigate, pushToast }) {
         isForm: true,
       });
       setResolveResult(res);
+      setEditingTask((prev) => (prev ? { ...prev, status: 'RESOLVED' } : prev));
       pushToast('Evidence uploaded and linked question reprocessed.', 'success');
       tasksRes.refresh();
     } catch (err) {
@@ -125,7 +127,7 @@ export function TasksPage({ navigate, pushToast }) {
                 : 'bg-slate-900 border border-slate-800 text-slate-300'
             }`}
           >
-            {s === 'ALL' ? 'All Tasks' : s.replaceAll('_', ' ')}
+            {s === 'ALL' ? 'All Tasks' : formatLabel(s)}
           </button>
         ))}
       </div>
@@ -269,7 +271,7 @@ export function TasksPage({ navigate, pushToast }) {
                   >
                     {['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((p) => (
                       <option key={p} value={p}>
-                        {p}
+                        {formatLabel(p)}
                       </option>
                     ))}
                   </select>
@@ -286,7 +288,7 @@ export function TasksPage({ navigate, pushToast }) {
                   >
                     {['OPEN', 'IN_PROGRESS', 'RESOLVED'].map((s) => (
                       <option key={s} value={s}>
-                        {s}
+                        {formatLabel(s)}
                       </option>
                     ))}
                   </select>
@@ -330,7 +332,7 @@ export function TasksPage({ navigate, pushToast }) {
                 >
                   {['security', 'privacy', 'infrastructure', 'compliance', 'sla', 'general'].map((c) => (
                     <option key={c} value={c}>
-                      {c}
+                      {formatLabel(c)}
                     </option>
                   ))}
                 </select>

@@ -5,7 +5,7 @@ from typing import Optional
 
 from app.config import settings
 from app.embeddings import cosine_top_k, embed_query
-from app.llm_client import LLMClient, load_prompt
+from app.llm_client import LLMClient, _mock_draft_response, load_prompt
 from app.security import wrap_untrusted_evidence
 
 
@@ -127,12 +127,24 @@ def draft_answer_for_question(
         f"{evidence_xml}"
     )
 
-    llm_res = llm_client.complete(
-        system_prompt=system_prompt,
-        user_prompt=user_prompt,
-        org_id=org_id,
-        task_hint="draft",
-    )
+    fallback_used = False
+    try:
+        llm_res = llm_client.complete(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            org_id=org_id,
+            task_hint="draft",
+        )
+    except Exception:
+        # Gracefully fall back to deterministic evidence-grounded extraction on transient 429/timeout
+        fallback_used = True
+        llm_res = {
+            "text": _mock_draft_response(user_prompt),
+            "provider": llm_client.provider,
+            "model": f"{llm_client.model} (deterministic fallback)",
+            "prompt_version": settings.PROMPT_VERSION,
+            "cached": False,
+        }
     raw_text = (llm_res["text"] or "").strip()
 
     if (
@@ -156,6 +168,7 @@ def draft_answer_for_question(
                 "model": llm_res["model"],
                 "prompt_version": llm_res["prompt_version"],
                 "cached": llm_res["cached"],
+                "fallback": fallback_used,
             },
         }
 
@@ -187,5 +200,6 @@ def draft_answer_for_question(
             "model": llm_res["model"],
             "prompt_version": llm_res["prompt_version"],
             "cached": llm_res["cached"],
+            "fallback": fallback_used,
         },
     }

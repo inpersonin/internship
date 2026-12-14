@@ -204,7 +204,7 @@ CREATE INDEX IF NOT EXISTS idx_tasks_org_answer ON tasks (org_id, answer_id);
 CREATE TABLE IF NOT EXISTS audit_log (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     org_id TEXT NOT NULL,
-    entity_type TEXT NOT NULL CHECK (entity_type IN ('answer', 'document', 'claim', 'export', 'simulation', 'task')),
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('answer', 'document', 'claim', 'export', 'simulation', 'task', 'user', 'questionnaire')),
     entity_id UUID NOT NULL,
     action TEXT NOT NULL,
     actor TEXT NOT NULL,

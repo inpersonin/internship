@@ -305,6 +305,64 @@ def update_user(
     return row
 
 
+@app.delete("/api/users/{user_id}")
+def delete_user(
+    user_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    require_admin(ctx)
+    if user_id == ctx.user_id:
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot delete your own active admin session.",
+        )
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT id::text AS id, org_id, email, name, role, is_active FROM users WHERE id = %s AND org_id = %s FOR UPDATE",
+                (user_id, ctx.org_id),
+            )
+            target = cur.fetchone()
+            if not target:
+                raise HTTPException(status_code=404, detail="User not found.")
+
+            if target["role"] == "admin" and target["is_active"]:
+                cur.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM users
+                    WHERE org_id = %s AND role = 'admin' AND is_active = TRUE AND id <> %s
+                    """,
+                    (ctx.org_id, user_id),
+                )
+                other_admins = int(cur.fetchone()["cnt"])
+                if other_admins == 0:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Cannot delete the last active admin.",
+                    )
+
+            cur.execute(
+                "DELETE FROM users WHERE id = %s AND org_id = %s",
+                (user_id, ctx.org_id),
+            )
+            cur.execute(
+                """
+                INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
+                VALUES (%s, 'user', %s, 'USER_DELETED', %s, %s, %s::jsonb)
+                """,
+                (
+                    ctx.org_id,
+                    user_id,
+                    ctx.user_name,
+                    ctx.role,
+                    json.dumps({"email": target["email"], "name": target["name"], "role": target["role"]}),
+                ),
+            )
+    invalidate_user_cache(user_id)
+    return {"deleted": True, "id": user_id}
+
+
 @app.post("/api/demo/reset")
 def reset_demo_workspace(ctx: RequestContext = Depends(get_request_context)) -> dict:
     """Admin-only reset for the synthetic 'demo' org so judges can safely experiment."""
@@ -1966,6 +2024,11 @@ async def resolve_task_with_evidence(
     dest_path.write_bytes(content)
 
     parsed = parse_knowledge_document(dest_path)
+    if not parsed.passages:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not extract any readable text passages from the uploaded file.",
+        )
     doc_title = Path(safe_name).stem.replace("_", " ").title().strip()
     vectors = embed_texts([f"{p.page_or_section}\n{p.text}" for p in parsed.passages])
 

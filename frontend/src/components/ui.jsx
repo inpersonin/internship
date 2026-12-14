@@ -95,6 +95,23 @@ const STATUS_MAP = {
   INACTIVE: { cls: 'bg-slate-800 text-slate-400 border-slate-700', label: 'Inactive' },
 };
 
+const UPPER_WORDS = new Set(['sla', 'dr', 'pii', 'hipaa', 'iso', 'soc', 'pci', 'dss', 'mfa', 'sso', 'rto', 'rpo', 'kb', 'ui', 'api', 'csv', 'pdf']);
+
+export function formatLabel(raw, fallback = '—') {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  return String(raw)
+    .replaceAll('_', ' ')
+    .replaceAll('-', ' ')
+    .trim()
+    .split(/\s+/)
+    .map((word) => {
+      const lower = word.toLowerCase();
+      if (UPPER_WORDS.has(lower)) return lower.toUpperCase();
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(' ');
+}
+
 export function StatusChip({ status, label }) {
   const key = String(status || 'PENDING').toUpperCase();
   const cfg = STATUS_MAP[key] || {
@@ -262,7 +279,13 @@ export function ToastContainer({ toasts, onDismiss }) {
               : 'bg-slate-900 border-slate-700 text-slate-100'
           }`}
         >
-          <span>{t.message}</span>
+          <span>
+            {typeof t.message === 'string'
+              ? t.message
+              : Array.isArray(t.message)
+              ? t.message.map((x) => (typeof x === 'string' ? x : x?.msg || JSON.stringify(x))).join('; ')
+              : JSON.stringify(t.message)}
+          </span>
           <button
             onClick={() => onDismiss(t.id)}
             className="text-xs opacity-75 hover:opacity-100 cursor-pointer shrink-0"

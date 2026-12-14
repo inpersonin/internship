@@ -138,7 +138,10 @@ def init_schema() -> None:
                            AND pg_get_constraintdef(oid) LIKE '%%HUMAN_ATTESTED%%') AS claim_chk_cnt,
                         (SELECT COUNT(*) FROM pg_constraint
                          WHERE conname = 'jobs_kind_check'
-                           AND pg_get_constraintdef(oid) LIKE '%%verify_answer%%') AS job_chk_cnt
+                           AND pg_get_constraintdef(oid) LIKE '%%verify_answer%%') AS job_chk_cnt,
+                        (SELECT COUNT(*) FROM pg_constraint
+                         WHERE conname = 'audit_log_entity_type_check'
+                           AND pg_get_constraintdef(oid) LIKE '%%user%%') AS audit_chk_cnt
                     """
                 )
                 chk = cur.fetchone()
@@ -149,6 +152,7 @@ def init_schema() -> None:
                     and chk["ans_chk_cnt"] == 1
                     and chk["claim_chk_cnt"] == 1
                     and chk["job_chk_cnt"] == 1
+                    and chk["audit_chk_cnt"] == 1
                 ):
                     return
                 _apply_incremental_migrations(cur)
@@ -194,6 +198,13 @@ def _apply_incremental_migrations(cur) -> None:
         """
         ALTER TABLE jobs ADD CONSTRAINT jobs_kind_check
         CHECK (kind IN ('run_questionnaire', 'process_document', 'verify_answer'))
+        """
+    )
+    cur.execute("ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_entity_type_check")
+    cur.execute(
+        """
+        ALTER TABLE audit_log ADD CONSTRAINT audit_log_entity_type_check
+        CHECK (entity_type IN ('answer', 'document', 'claim', 'export', 'simulation', 'task', 'user', 'questionnaire'))
         """
     )
     # Fail out any stale duplicate active runs before installing unique partial index

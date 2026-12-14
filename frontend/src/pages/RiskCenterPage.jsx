@@ -8,6 +8,7 @@ import {
   ErrorPanel,
   Skeleton,
   StatusChip,
+  formatLabel,
 } from '../components/ui.jsx';
 
 const PAGE_SIZE = 25;
@@ -73,16 +74,17 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
 
   async function assignCommitmentTask(item) {
     setCreatingTaskId(item.answer_id);
+    const reasonText = (item.explanation || item.extracted_statement || 'Commitment review required').trim();
     try {
       await apiRequest('/api/tasks', {
         method: 'POST',
         body: {
           answer_id: item.answer_id,
-          task_type: 'COMMITMENT_SIGN_OFF',
-          title: `Sign-off: ${item.commitment_type} on Q${item.question_index}`,
-          missing_evidence: item.explanation || item.extracted_statement,
-          suggested_owner_dept: item.recommended_reviewer || 'Security / Legal',
-          priority: item.risk_class || 'HIGH',
+          task_type: 'COMMITMENT_REVIEW',
+          title: `Sign-off: ${formatLabel(item.commitment_type || 'Commitment')} on Q${item.question_index}`.slice(0, 200),
+          missing_evidence: reasonText.length >= 5 ? reasonText : `${reasonText} — review required`,
+          suggested_owner_dept: (item.recommended_reviewer || 'Security / Legal').trim(),
+          priority: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(item.risk_class) ? item.risk_class : 'HIGH',
         },
       });
       pushToast(`Created sign-off task for Q${item.question_index}.`, 'success');
@@ -142,7 +144,7 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                     : 'bg-slate-900 border border-slate-800 text-slate-300'
                 }`}
               >
-                {s || 'All Statuses'}
+                {s ? formatLabel(s) : 'All Statuses'}
               </button>
             ))}
           </div>
@@ -242,7 +244,7 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                     : 'bg-slate-900 border border-slate-800 text-slate-300'
                 }`}
               >
-                {r || 'All Risks'}
+                {r ? formatLabel(r) : 'All Risks'}
               </button>
             ))}
           </div>
@@ -256,7 +258,7 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
           {groupedCommitments.map(([type, items]) => (
             <div key={type} className="space-y-2.5">
               <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                {type.replaceAll('_', ' ')} ({items.length})
+                {formatLabel(type)} ({items.length})
               </div>
               <div className="space-y-2">
                 {items.map((c, idx) => (
@@ -323,7 +325,7 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                     : 'bg-slate-900 border border-slate-800 text-slate-300'
                 }`}
               >
-                {e || 'All Events'}
+                {e ? formatLabel(e) : 'All Events'}
               </button>
             ))}
           </div>
@@ -336,11 +338,11 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
             {auditData.items.map((a) => (
               <div key={a.id} className="bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-white">{a.action}</span>
-                  <span className="text-slate-400">{a.entity_type}</span>
+                  <span className="font-semibold text-white">{formatLabel(a.action)}</span>
+                  <span className="text-slate-400">{formatLabel(a.entity_type)}</span>
                 </div>
                 <div className="text-slate-400">
-                  {a.actor} ({a.actor_role}) · {new Date(a.created_at).toLocaleString()}
+                  {a.actor} ({formatLabel(a.actor_role)}) · {new Date(a.created_at).toLocaleString()}
                 </div>
               </div>
             ))}
@@ -363,10 +365,10 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                       <td className="px-4 py-3 text-xs text-slate-400 whitespace-nowrap">
                         {new Date(a.created_at).toLocaleString()}
                       </td>
-                      <td className="px-4 py-3 text-slate-300">{a.entity_type}</td>
-                      <td className="px-4 py-3 text-white font-medium">{a.action}</td>
+                      <td className="px-4 py-3 text-slate-300">{formatLabel(a.entity_type)}</td>
+                      <td className="px-4 py-3 text-white font-medium">{formatLabel(a.action)}</td>
                       <td className="px-4 py-3 text-xs text-slate-300">
-                        {a.actor} ({a.actor_role})
+                        {a.actor} ({formatLabel(a.actor_role)})
                       </td>
                     </tr>
                   ))}

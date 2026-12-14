@@ -43,6 +43,7 @@ from app.jobs import (
 from app.main import (
     create_task,
     create_user,
+    delete_user,
     edit_answer,
     export_audit_csv,
     export_questionnaire_excel,
@@ -144,6 +145,15 @@ class _FakeCursor:
         elif "SELECT is_active, role, org_id FROM users WHERE id" in s:
             u = self.db.users.get(params[0])
             self._results = [{"is_active": u["is_active"], "role": u["role"], "org_id": u["org_id"]}] if u else []
+        elif s.startswith("SELECT id::text AS id, org_id, email, name, role, is_active FROM users WHERE id = %s AND org_id = %s"):
+            uid, org = params
+            u = self.db.users.get(uid)
+            self._results = [dict(u)] if (u and u["org_id"] == org) else []
+        elif s.startswith("DELETE FROM users WHERE id = %s AND org_id = %s"):
+            uid, org = params
+            u = self.db.users.get(uid)
+            if u and u["org_id"] == org:
+                del self.db.users[uid]
         elif s.startswith("SELECT id::text AS id, org_id, email, name, role, is_active"):
             org = params[0]
             self._results = [dict(u) for u in self.db.users.values() if u["org_id"] == org]
@@ -451,7 +461,7 @@ class _FakeCursor:
                 self.db.answers[aid]["answer_status"] = params[2]
                 self.db.answers[aid]["risk_level"] = params[3]
         elif s.startswith("INSERT INTO audit_log"):
-            self.db.audit_log.append({"params": params})
+            self.db.audit_log.append({"sql": s, "params": params})
         elif s.startswith("INSERT INTO tasks"):
             tid = str(uuid.uuid4())
             self.db.tasks[tid] = {"id": tid, "org_id": params[0], "status": "OPEN", "title": params[2] if len(params) > 2 else "Task"}
@@ -1240,6 +1250,65 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
         )
         self.assertEqual(sup, "SUPPORTS")
         self.assertIn("grounded", rationale.lower())
+
+    def test_15_delete_user_guards_and_drafter_429_fallback(self):
+        adm_id = self.admin_id
+        rev_id = self.rev_id
+        adm_ctx = RequestContext(
+            org_id="org-a", user_id=adm_id, user_name="Alice Admin", email="admin@orga.io", role="admin"
+        )
+        other_adm_ctx = RequestContext(
+            org_id="org-a", user_id="adm-2", user_name="Admin Two", email="adm2@orga.io", role="admin"
+        )
+
+        with patch("app.main.get_conn", return_value=self.db):
+            # Self-deletion blocked
+            with self.assertRaises(HTTPException) as self_err:
+                delete_user(adm_id, ctx=adm_ctx)
+            self.assertEqual(self_err.exception.status_code, 400)
+
+            # Last active admin deletion blocked (even if called by another context)
+            with self.assertRaises(HTTPException) as last_err:
+                delete_user(adm_id, ctx=other_adm_ctx)
+            self.assertEqual(last_err.exception.status_code, 400)
+
+            # Reviewer deletion succeeds & writes audit log
+            res = delete_user(rev_id, ctx=adm_ctx)
+            self.assertEqual(res, {"deleted": True, "id": rev_id})
+            self.assertNotIn(rev_id, self.db.users)
+            self.assertTrue(any("USER_DELETED" in ev.get("sql", "") for ev in self.db.audit_log))
+
+            # Missing user -> 404
+            with self.assertRaises(HTTPException) as missing_err:
+                delete_user(rev_id, ctx=adm_ctx)
+            self.assertEqual(missing_err.exception.status_code, 404)
+
+        # Drafter 429 fallback must not crash resolve_task_with_evidence / pipeline
+        from app.drafter import draft_answer_for_question
+        from app.embeddings import embed_texts
+        passage_txt = "All production customer databases are encrypted at rest with AES-256."
+        vec = embed_texts([f"Encryption\n{passage_txt}"])[0]
+        passages = [{
+            "id": str(uuid.uuid4()), "document_version_id": str(uuid.uuid4()),
+            "doc_title": "01 Encryption Standard", "page_or_section": "Section 1",
+            "text": passage_txt, "embedding": vec, "scope_tag": "Production database",
+            "evidence_date": "2026-01-01", "expiry_date": "2027-01-01",
+            "validity_period": "Annual", "contains_injection_warning": False,
+        }]
+        failing_llm = type("FailingLLM", (), {
+            "provider": "gemini",
+            "model": "gemini-3.5-flash-lite",
+            "complete": staticmethod(lambda *a, **k: (_ for _ in ()).throw(RuntimeError("HTTP 429"))),
+        })()
+        out = draft_answer_for_question(
+            "Is production database data encrypted with AES-256?",
+            passages,
+            failing_llm,
+            org_id="org-a",
+        )
+        self.assertEqual(out["answer_status"], "DRAFTED")
+        self.assertTrue(out["model_info"].get("fallback"))
+        self.assertIn("AES-256", out["draft_text"])
 
 
 if __name__ == "__main__":
