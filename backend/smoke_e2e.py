@@ -243,12 +243,6 @@ def main() -> int:
                     "SmokeVault HSM Rotation Policy",
                 )
                 cur.execute(
-                    "SELECT id::text AS id FROM documents WHERE org_id = 'clouddesk' AND title = ANY(%s)",
-                    (list(smoke_titles),),
-                )
-                smoke_doc_ids = [r["id"] for r in cur.fetchall()] if hasattr(cur.fetchone, "__call__") else []
-                # Re-query safely regardless of row_factory
-                cur.execute(
                     "SELECT id::text FROM documents WHERE org_id = 'clouddesk' AND title = ANY(%s)",
                     (list(smoke_titles),),
                 )
