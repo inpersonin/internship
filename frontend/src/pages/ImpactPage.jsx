@@ -6,6 +6,7 @@ import {
   ErrorPanel,
   ProgressBar,
   StatusChip,
+  formatLabel,
 } from '../components/ui.jsx';
 
 export function ImpactPage({ navigate, pushToast }) {
@@ -251,34 +252,83 @@ export function ImpactPage({ navigate, pushToast }) {
         </div>
 
         {simResult && (
-          <div className="bg-slate-950 border border-blue-800/70 rounded-xl p-4 space-y-3">
+          <div className="bg-slate-950 border border-blue-800/70 rounded-xl p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <StatusChip status="SIMULATED" />
                 <span className="text-xs text-blue-200">{simResult.notice}</span>
               </div>
-              <span className="text-xs text-slate-300">
-                Affected: <strong>{simResult.affected_answers_count}</strong> · Unaffected:{' '}
-                <strong>{simResult.unaffected_answers_count}</strong>
-              </span>
+              <div className="flex flex-wrap gap-3 text-xs text-slate-300">
+                <span>Affected: <strong>{simResult.affected_answers_count}</strong></span>
+                <span>Unaffected: <strong>{simResult.unaffected_answers_count}</strong></span>
+                <span>Approved At Risk: <strong className="text-red-300">{simResult.approved_at_risk_count ?? 0}</strong></span>
+                <span>Evidence Passages: <strong>{simResult.affected_evidence_count ?? 0}</strong></span>
+              </div>
             </div>
 
+            {simResult.affected_evidence?.length > 0 && (
+              <details className="bg-slate-900/80 border border-slate-800 rounded-lg p-3 text-xs">
+                <summary className="cursor-pointer font-semibold text-slate-200">
+                  Impacted KB Evidence Passages ({simResult.affected_evidence.length})
+                </summary>
+                <div className="mt-2 space-y-2">
+                  {simResult.affected_evidence.slice(0, 8).map((ev) => (
+                    <div key={ev.passage_id} className="border-t border-slate-800 pt-2">
+                      <div className="font-medium text-blue-300">
+                        {ev.doc_title} · {ev.page_or_section}
+                      </div>
+                      <div className="text-slate-400">{ev.snippet}...</div>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+
             {simResult.affected_answers?.length > 0 && (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="text-xs font-semibold uppercase text-slate-400">
-                  Projected Impacted Answers
+                  Projected Impacted Answers — Before vs. Simulated
                 </div>
                 {simResult.affected_answers.map((a) => (
                   <div
                     key={a.answer_id}
-                    className="bg-slate-900 border border-slate-800 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    className="bg-slate-900 border border-slate-800 rounded-lg p-3.5 space-y-2 text-xs"
                   >
-                    <div>
-                      <span className="font-semibold text-blue-400 mr-2">Q{a.question_index}</span>
-                      <span className="text-slate-200">{a.question_text}</span>
-                      {a.reason && <div className="text-slate-400 mt-1">{a.reason}</div>}
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1 flex-1 min-w-0">
+                        <div>
+                          <span className="font-semibold text-blue-400 mr-2">Q{a.question_index}</span>
+                          <span className="text-slate-100 font-medium">{a.question_text}</span>
+                        </div>
+                        {a.reason && (
+                          <div className="text-slate-300">
+                            <span className="text-amber-300 font-medium">Why affected:</span> {a.reason}
+                          </div>
+                        )}
+                        {a.difference_from_original && (
+                          <div className="text-slate-400">
+                            <span className="text-blue-300 font-medium">Difference vs original:</span>{' '}
+                            {a.difference_from_original}
+                          </div>
+                        )}
+                        {a.dependent_claims?.length > 0 && (
+                          <div className="text-slate-400 pt-0.5">
+                            Impacted claims: {a.dependent_claims.map((c) => `"${c.claim_text.slice(0, 70)}"`).join('; ')}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-col items-end gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusChip status={a.current_status || a.answer_status} label={`Was: ${formatLabel(a.current_status || a.answer_status)}`} />
+                          <span className="text-slate-500">→</span>
+                          <StatusChip status={a.projected_status || 'REVALIDATION_REQUIRED'} />
+                          {a.projected_risk && <StatusChip status={a.projected_risk} />}
+                        </div>
+                        <Button size="sm" variant="ghost" onClick={() => navigate(`/review/${a.answer_id}`)}>
+                          Open Question →
+                        </Button>
+                      </div>
                     </div>
-                    <StatusChip status={a.status} />
                   </div>
                 ))}
               </div>

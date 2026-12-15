@@ -1019,7 +1019,7 @@ def simulate_impact(
     with get_conn() as conn:
         with conn.cursor() as cur:
             sql = """
-                SELECT id::text AS id, question_index, question_text, draft_text, edited_text, answer_status
+                SELECT id::text AS id, question_index, question_text, draft_text, edited_text, answer_status, risk_level
                 FROM answers
                 WHERE org_id = %s
             """
@@ -1647,6 +1647,12 @@ def review_answer(
 def list_questionnaire_answers(
     doc_id: str,
     status_filter: Optional[str] = None,
+    risk_level: Optional[str] = None,
+    auditor_verdict: Optional[str] = None,
+    sheet_name: Optional[str] = None,
+    has_commitments: Optional[bool] = None,
+    attested_only: Optional[bool] = None,
+    has_edit: Optional[bool] = None,
     search: Optional[str] = None,
     sort: str = Query(default="risk", pattern="^(risk|index)$"),
     limit: int = Query(default=50, ge=1, le=200),
@@ -1680,9 +1686,40 @@ def list_questionnaire_answers(
                 """
                 params.append(status_filter.upper())
 
+            if risk_level and risk_level.strip():
+                where += " AND a.risk_level = %s"
+                params.append(risk_level.strip().upper())
+
+            if auditor_verdict and auditor_verdict.strip():
+                where += " AND a.auditor_verdict = %s"
+                params.append(auditor_verdict.strip().upper())
+
+            if sheet_name and sheet_name.strip():
+                where += " AND a.sheet_name = %s"
+                params.append(sheet_name.strip())
+
+            if has_commitments is True:
+                where += " AND jsonb_array_length(a.commitment_flags) > 0"
+            elif has_commitments is False:
+                where += " AND jsonb_array_length(a.commitment_flags) = 0"
+
+            if attested_only is True:
+                where += " AND COALESCE((a.attestation_info->>'attested')::boolean, FALSE) = TRUE"
+
+            if has_edit is True:
+                where += " AND a.edited_text IS NOT NULL"
+            elif has_edit is False:
+                where += " AND a.edited_text IS NULL"
+
             if search and search.strip():
                 where += " AND a.question_text ILIKE %s"
                 params.append(f"%{search.strip()}%")
+
+            cur.execute(
+                "SELECT DISTINCT sheet_name FROM answers WHERE org_id = %s AND questionnaire_doc_id = %s ORDER BY sheet_name ASC",
+                (ctx.org_id, doc_id),
+            )
+            sheets = [r["sheet_name"] for r in cur.fetchall() if r.get("sheet_name")]
 
             cur.execute(
                 f"""
@@ -1739,6 +1776,7 @@ def list_questionnaire_answers(
         "total": counts_row["filtered_total"],
         "all_total": counts_row["all_total"],
         "reviewed_count": counts_row["reviewed_count"],
+        "sheets": sheets,
         "limit": limit,
         "offset": offset,
     }
@@ -1804,11 +1842,25 @@ def get_answer_detail(
             )
             history = cur.fetchall()
 
+            cur.execute(
+                """
+                SELECT id::text AS id, task_type, title, status, priority,
+                       assigned_owner, resolved_by_version_id::text AS resolved_by_version_id, created_at
+                FROM tasks
+                WHERE org_id = %s AND answer_id = %s
+                ORDER BY created_at DESC
+                LIMIT 20
+                """,
+                (ctx.org_id, answer_id),
+            )
+            task_history = cur.fetchall()
+
     return {
         "answer": ans,
         "claims": claims,
         "approvals": approvals,
         "audit_history": history,
+        "task_history": task_history,
     }
 
 
@@ -2279,7 +2331,7 @@ def list_audit_log(
             cur.execute(
                 f"""
                 SELECT id::text AS id, entity_type, entity_id::text AS entity_id,
-                       action, actor, actor_role, created_at
+                       action, actor, actor_role, payload, created_at
                 FROM audit_log
                 {where}
                 ORDER BY created_at DESC

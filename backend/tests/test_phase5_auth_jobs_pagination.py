@@ -353,6 +353,8 @@ class _FakeCursor:
             aid, org = params
             a = self.db.answers.get(aid)
             self._results = [dict(a)] if (a and a["org_id"] == org) else []
+        elif "SELECT DISTINCT sheet_name FROM answers" in s:
+            self._results = [{"sheet_name": "S1"}]
         elif "SELECT COUNT(*) AS filtered_total" in s:
             org, doc_id = params[0], params[1]
             all_a = [a for a in self.db.answers.values() if a["org_id"] == org and a["questionnaire_doc_id"] == doc_id]
@@ -1402,6 +1404,39 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
             with self.assertRaises(HTTPException) as cd_err:
                 run_questionnaire_pipeline(str(uuid.uuid4()), ctx=demo_adm_ctx)
             self.assertEqual(cd_err.exception.status_code, 429)
+
+    def test_17_deduped_commitments_rich_simulation_and_sheets(self):
+        from app.commitment_firewall import inspect_commitments
+        from app.change_impact import simulate_what_if_change
+
+        # Two sentences triggering identical SLA_UPTIME finding should return 1 deduplicated flag
+        flags = inspect_commitments(
+            "Severity 1 SLA response target applies. Support Response SLA targets apply per tier.",
+            [],
+        )
+        sla_flags = [f for f in flags if f["commitment_type"] == "SLA_UPTIME"]
+        self.assertEqual(len(sla_flags), 1)
+
+        # Simulation returns explicit projected_status (never missing/PENDING) + why + difference
+        sim = simulate_what_if_change(
+            "Hosting moves from Mumbai to Frankfurt",
+            [{
+                "id": "p1", "doc_title": "06 Subprocessor Register", "page_or_section": "Row 1",
+                "text": "Primary database hosted in Mumbai, India (ap-south-1).", "embedding": [],
+            }],
+            [{
+                "id": "a1", "question_index": 57, "question_text": "Where is customer data hosted?",
+                "draft_text": "Customer data is hosted in Mumbai, India.", "answer_status": "APPROVED",
+                "risk_level": "LOW", "claims": [{"id": "c1", "claim_text": "Hosted in Mumbai", "passage_id": "p1", "doc_title": "06 Subprocessor Register", "page_or_section": "Row 1"}],
+            }],
+        )
+        self.assertEqual(sim["affected_answers_count"], 1)
+        self.assertEqual(sim["approved_at_risk_count"], 1)
+        aff = sim["affected_answers"][0]
+        self.assertEqual(aff["projected_status"], "REVALIDATION_REQUIRED")
+        self.assertEqual(aff["projected_risk"], "CRITICAL")
+        self.assertIn("Difference vs original", f"Difference vs original: {aff['difference_from_original']}")
+        self.assertIn("06 Subprocessor Register", aff["reason"])
 
 
 if __name__ == "__main__":

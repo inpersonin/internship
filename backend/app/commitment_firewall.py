@@ -245,4 +245,12 @@ def inspect_commitments(
                 }
             )
 
-    return flags
+    # Deduplicate identical commitment findings across multiple sentences in the same answer
+    rank = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+    deduped: dict[tuple[str, str, str], dict] = {}
+    for f in flags:
+        dkey = (f["commitment_type"], f["recommended_reviewer"], f["explanation"])
+        prev = deduped.get(dkey)
+        if prev is None or rank.get(f["risk_class"], 0) > rank.get(prev["risk_class"], 0):
+            deduped[dkey] = f
+    return list(deduped.values())

@@ -26,6 +26,38 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
 
   const [auditEntity, setAuditEntity] = useState('');
   const [auditOffset, setAuditOffset] = useState(0);
+  const [expandedAuditId, setExpandedAuditId] = useState('');
+
+  function getEntityRoute(entityType, entityId) {
+    switch (entityType) {
+      case 'answer':
+        return entityId ? `/review/${entityId}` : '/review';
+      case 'document':
+        return '/knowledge';
+      case 'task':
+        return '/tasks';
+      case 'user':
+        return '/users';
+      case 'simulation':
+        return '/impact';
+      case 'export':
+      case 'questionnaire':
+        return '/questionnaires';
+      default:
+        return '';
+    }
+  }
+
+  function formatAuditSummary(payload) {
+    if (!payload || typeof payload !== 'object') return [];
+    return Object.entries(payload)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .slice(0, 8)
+      .map(([k, v]) => [
+        formatLabel(k),
+        typeof v === 'object' ? JSON.stringify(v) : String(v),
+      ]);
+  }
 
   const claimsUrl = `/api/claims?limit=${PAGE_SIZE}&offset=${claimOffset}${
     claimStatus ? `&status=${encodeURIComponent(claimStatus)}` : ''
@@ -335,17 +367,45 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
           {!auditRes.loading && !auditData.items.length && <EmptyState title="No audit events found" />}
 
           <div className="space-y-2 md:hidden">
-            {auditData.items.map((a) => (
-              <div key={a.id} className="bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-white">{formatLabel(a.action)}</span>
-                  <span className="text-slate-400">{formatLabel(a.entity_type)}</span>
+            {auditData.items.map((a) => {
+              const targetRoute = getEntityRoute(a.entity_type, a.entity_id);
+              const isOpen = expandedAuditId === a.id;
+              const rows = formatAuditSummary(a.payload);
+              return (
+                <div key={a.id} className="bg-slate-900 border border-slate-800 rounded-xl p-3 text-xs space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-white">{formatLabel(a.action)}</span>
+                    <span className="text-slate-400">{formatLabel(a.entity_type)}</span>
+                  </div>
+                  <div className="text-slate-400">
+                    {a.actor} ({formatLabel(a.actor_role)}) · {new Date(a.created_at).toLocaleString()}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="secondary" onClick={() => setExpandedAuditId(isOpen ? '' : a.id)}>
+                      {isOpen ? 'Hide Details' : 'Details'}
+                    </Button>
+                    {targetRoute && (
+                      <Button size="sm" variant="ghost" onClick={() => navigate(targetRoute)}>
+                        Open {formatLabel(a.entity_type)} →
+                      </Button>
+                    )}
+                  </div>
+                  {isOpen && (
+                    <div className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1 text-[11px]">
+                      {rows.length === 0 ? (
+                        <div className="text-slate-500">No additional metadata recorded.</div>
+                      ) : (
+                        rows.map(([k, val]) => (
+                          <div key={k} className="text-slate-300 break-words">
+                            <span className="text-slate-400 font-medium">{k}:</span> {val}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
-                <div className="text-slate-400">
-                  {a.actor} ({formatLabel(a.actor_role)}) · {new Date(a.created_at).toLocaleString()}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {auditData.items.length > 0 && (
@@ -357,21 +417,70 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                     <th className="px-4 py-3">Entity</th>
                     <th className="px-4 py-3">Action</th>
                     <th className="px-4 py-3">Actor</th>
+                    <th className="px-4 py-3 text-right">Details &amp; Link</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {auditData.items.map((a) => (
-                    <tr key={a.id} className="hover:bg-slate-800/40">
-                      <td className="px-4 py-3 text-xs text-slate-400 whitespace-nowrap">
-                        {new Date(a.created_at).toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-slate-300">{formatLabel(a.entity_type)}</td>
-                      <td className="px-4 py-3 text-white font-medium">{formatLabel(a.action)}</td>
-                      <td className="px-4 py-3 text-xs text-slate-300">
-                        {a.actor} ({formatLabel(a.actor_role)})
-                      </td>
-                    </tr>
-                  ))}
+                  {auditData.items.map((a) => {
+                    const targetRoute = getEntityRoute(a.entity_type, a.entity_id);
+                    const isOpen = expandedAuditId === a.id;
+                    const rows = formatAuditSummary(a.payload);
+                    return (
+                      <React.Fragment key={a.id}>
+                        <tr className="hover:bg-slate-800/40">
+                          <td className="px-4 py-3 text-xs text-slate-400 whitespace-nowrap">
+                            {new Date(a.created_at).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 text-slate-300">{formatLabel(a.entity_type)}</td>
+                          <td className="px-4 py-3 text-white font-medium">{formatLabel(a.action)}</td>
+                          <td className="px-4 py-3 text-xs text-slate-300">
+                            {a.actor} ({formatLabel(a.actor_role)})
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => setExpandedAuditId(isOpen ? '' : a.id)}
+                            >
+                              {isOpen ? 'Hide' : 'Details'}
+                            </Button>
+                            {targetRoute && (
+                              <Button size="sm" variant="ghost" onClick={() => navigate(targetRoute)}>
+                                Open →
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                        {isOpen && (
+                          <tr className="bg-slate-950/80">
+                            <td colSpan={5} className="px-4 py-3 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-800 mb-2">
+                                <span className="font-semibold text-slate-200">
+                                  Change Details · {formatLabel(a.entity_type)} ({a.entity_id})
+                                </span>
+                                {targetRoute && (
+                                  <Button size="sm" variant="ghost" onClick={() => navigate(targetRoute)}>
+                                    Go to {formatLabel(a.entity_type)} →
+                                  </Button>
+                                )}
+                              </div>
+                              {rows.length === 0 ? (
+                                <div className="text-slate-500">No additional metadata recorded.</div>
+                              ) : (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
+                                  {rows.map(([k, val]) => (
+                                    <div key={k} className="text-slate-300 break-words">
+                                      <span className="text-slate-400 font-medium">{k}:</span> {val}
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

@@ -178,20 +178,40 @@ def simulate_what_if_change(
 
         # Fallback check if answer has no decomposed claims yet but mentions changed entity directly
         ans_kw_hits = [k for k in keywords if k in ans_text_low]
+        cur_status = ans.get("answer_status") or "DRAFTED"
+        cur_risk = ans.get("risk_level") or "MEDIUM"
         if dependent_claims or ans_kw_hits:
             reason = (
-                dependent_claims[0]["reason"]
+                " ".join(dict.fromkeys(dc["reason"] for dc in dependent_claims))
                 if dependent_claims
                 else f"Answer text directly references changed concept(s): {', '.join(sorted(ans_kw_hits))}."
             )
+            proj_status = "REVALIDATION_REQUIRED" if cur_status == "APPROVED" else "NEEDS_REVIEW"
+            proj_risk = "CRITICAL" if cur_status == "APPROVED" or cur_risk == "CRITICAL" else "HIGH"
+            if dependent_claims:
+                diff_summary = (
+                    f"Original: {cur_status.replace('_', ' ').title()} ({cur_risk} Risk, evidence current) -> "
+                    f"Simulated: {proj_status.replace('_', ' ').title()} ({proj_risk} Risk; {len(dependent_claims)} dependent claim(s) invalidated)."
+                )
+            else:
+                diff_summary = (
+                    f"Original: {cur_status.replace('_', ' ').title()} ({cur_risk} Risk) -> "
+                    f"Simulated: {proj_status.replace('_', ' ').title()} ({proj_risk} Risk; wording conflicts with hypothetical scenario)."
+                )
             affected_answers.append(
                 {
                     "answer_id": str(ans["id"]),
                     "question_index": ans["question_index"],
                     "question_text": ans["question_text"],
-                    "answer_status": ans["answer_status"],
+                    "answer_status": cur_status,
+                    "current_status": cur_status,
+                    "current_risk": cur_risk,
+                    "projected_status": proj_status,
+                    "projected_risk": proj_risk,
+                    "status": proj_status,
                     "dependent_claims": dependent_claims,
                     "reason": reason,
+                    "difference_from_original": diff_summary,
                 }
             )
         else:
@@ -200,9 +220,12 @@ def simulate_what_if_change(
                     "answer_id": str(ans["id"]),
                     "question_index": ans["question_index"],
                     "question_text": ans["question_text"],
-                    "answer_status": ans["answer_status"],
+                    "answer_status": cur_status,
                 }
             )
+
+    approved_at_risk = sum(1 for a in affected_answers if a["current_status"] == "APPROVED")
+    claims_impacted = sum(len(a["dependent_claims"]) for a in affected_answers)
 
     return {
         "change_type": "SIMULATED",
@@ -211,6 +234,8 @@ def simulate_what_if_change(
         "affected_evidence_count": len(affected_passages),
         "affected_answers_count": len(affected_answers),
         "unaffected_answers_count": len(unaffected_answers),
+        "approved_at_risk_count": approved_at_risk,
+        "claims_impacted_count": claims_impacted,
         "affected_evidence": affected_passages,
         "affected_answers": affected_answers,
         "unaffected_answers": unaffected_answers,
