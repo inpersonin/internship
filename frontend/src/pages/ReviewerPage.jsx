@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { invalidateResourceKey, prefetchResource, useResource } from '../hooks/useResource.js';
+import {
+  invalidateResourceKey,
+  isCacheFresh,
+  prefetchResource,
+  seedPersistentCache,
+  useResource,
+} from '../hooks/useResource.js';
 import {
   Button,
   ConfirmDialog,
@@ -151,13 +157,22 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const items = useMemo(() => listData?.items || [], [listData]);
 
   useEffect(() => {
-    if (!user?.org_id || items.length === 0) return;
-    items.slice(0, 3).forEach((it) => {
-      prefetchResource(`answer-detail:${user.org_id}:${it.id}`, () =>
-        apiRequest(`/api/answers/${it.id}`)
-      );
-    });
-  }, [user?.org_id, items]);
+    if (!user?.org_id || !effectiveQId || items.length === 0) return;
+    const bundleKey = `details-bundle:${user.org_id}:${effectiveQId}`;
+    if (isCacheFresh(bundleKey, 30000)) return;
+    const ctrl = new AbortController();
+    apiRequest(`/api/questionnaires/${effectiveQId}/details-bundle`, { signal: ctrl.signal })
+      .then((res) => {
+        if (ctrl.signal.aborted || !res?.items) return;
+        const seeds = { [bundleKey]: true };
+        Object.entries(res.items).forEach(([aid, detail]) => {
+          seeds[`answer-detail:${user.org_id}:${aid}`] = detail;
+        });
+        seedPersistentCache(seeds);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [user?.org_id, effectiveQId, items.length]);
 
   const {
     data: detailData,
@@ -883,9 +898,11 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                 <button
                   key={item.id}
                   onMouseEnter={() => {
-                    prefetchResource(`answer-detail:${user?.org_id}:${item.id}`, () =>
-                      apiRequest(`/api/answers/${item.id}`)
-                    );
+                    if (user?.org_id && !isCacheFresh(`details-bundle:${user.org_id}:${effectiveQId}`, 30000)) {
+                      prefetchResource(`answer-detail:${user.org_id}:${item.id}`, () =>
+                        apiRequest(`/api/answers/${item.id}`)
+                      );
+                    }
                   }}
                   onClick={() => selectAnswer(item.id)}
                   className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${

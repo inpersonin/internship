@@ -359,9 +359,20 @@ class _FakeCursor:
             org, doc_id = params[0], params[1]
             all_a = [a for a in self.db.answers.values() if a["org_id"] == org and a["questionnaire_doc_id"] == doc_id]
             self._results = [{"filtered_total": len(all_a), "all_total": len(all_a), "reviewed_count": 0}]
+        elif "a_stats.total_questions" in s:
+            self._results = [{
+                "total_questions": len(self.db.answers), "questions_answered": len(self.db.answers),
+                "approved_questions": 0, "needs_review": 0, "insufficient_evidence": 0,
+                "answers_affected_by_changes": 0, "risk_low": len(self.db.answers),
+                "risk_medium": 0, "risk_high": 0, "risk_critical": 0,
+                "unsupported_claims": 0, "expired_evidence": 0, "high_risk_commitments": 0,
+                "pending_tasks": 0, "unassigned_tasks": 0, "kb_documents": len(self.db.documents),
+                "running_jobs": 0, "failed_jobs": 0,
+            }]
         elif "FROM answers a WHERE a.org_id = %s" in s:
             org, doc_id = params[0], params[1]
-            limit, offset = params[-2], params[-1]
+            limit = params[-2] if isinstance(params[-2], int) else 50
+            offset = params[-1] if isinstance(params[-1], int) else 0
             items = [
                 {
                     "id": a["id"], "question_index": a["question_index"], "sheet_name": "S1",
@@ -508,6 +519,31 @@ class _FakeCursor:
                 and e.get("action") == "SIMULATION_SAVED" and e.get("entity_id") not in deleted_ids
             ]
             self._results = saved[:25]
+        elif "FROM documents d LEFT JOIN document_versions dv" in s:
+            self._results = []
+        elif "FROM documents d LEFT JOIN answers a" in s:
+            org = params[0]
+            self._results = [
+                {
+                    "id": did, "title": d.get("title", "Q"), "filename": d.get("filename", "q.xlsx"),
+                    "created_at": datetime.now(timezone.utc), "total_questions": 1,
+                    "approved_count": 0, "needs_review_count": 0, "insufficient_count": 0,
+                    "drafted_count": 1, "rejected_count": 0,
+                }
+                for did, d in self.db.documents.items() if d.get("org_id") == org
+            ]
+        elif "SELECT * FROM answers WHERE org_id = %s AND questionnaire_doc_id = %s" in s:
+            org, doc_id = params
+            self._results = [
+                dict(a) for a in self.db.answers.values()
+                if a.get("org_id") == org and a.get("questionnaire_doc_id") == doc_id
+            ]
+        elif "FROM claims c LEFT JOIN claim_evidence" in s and "c.answer_id::text = ANY" in s:
+            self._results = []
+        elif "FROM approvals WHERE org_id = %s AND answer_id::text = ANY" in s:
+            self._results = []
+        elif "FROM tasks WHERE org_id = %s AND answer_id::text = ANY" in s:
+            self._results = []
         elif "FROM audit_log" in s and "entity_type = 'answer'" in s:
             self._results = []
         elif "FROM audit_log" in s and "entity_type = 'document'" in s:
@@ -1529,6 +1565,38 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
             detail = get_answer_detail(ans_id, ctx=rev_ctx)
             self.assertIn("evidence_history", detail)
             self.assertIn("audit_history", detail)
+
+    def test_19_bootstrap_and_details_bundle(self):
+        from app.main import get_bootstrap, get_questionnaire_details_bundle
+        from app.security import RequestContext
+
+        admin_ctx = RequestContext(
+            org_id="org-a", user_id="u-adm", user_name="Alice Admin", email="admin@orga.io", role="admin",
+        )
+        rev_ctx = RequestContext(
+            org_id="org-a", user_id="u-rev", user_name="Bob Reviewer", email="rev@orga.io", role="reviewer",
+        )
+        qdoc_id = str(uuid.uuid4())
+        ans_id = str(uuid.uuid4())
+        self.db.documents[qdoc_id] = {"id": qdoc_id, "org_id": "org-a", "title": "QDoc", "filename": "q.xlsx"}
+        self.db.answers[ans_id] = {
+            "id": ans_id, "org_id": "org-a", "questionnaire_doc_id": qdoc_id,
+            "question_index": 1, "question_text": "Is TLS 1.3 enforced?",
+            "answer_status": "DRAFTED", "risk_level": "LOW",
+        }
+
+        with patch("app.main.get_conn", side_effect=lambda: self.db):
+            boot_adm = get_bootstrap(ctx=admin_ctx)
+            self.assertIn("summary", boot_adm)
+            self.assertIn("dashboard", boot_adm)
+            self.assertIn("questionnaires", boot_adm)
+            self.assertIsNotNone(boot_adm["documents"])
+            boot_rev = get_bootstrap(ctx=rev_ctx)
+            self.assertIsNone(boot_rev["documents"])
+
+            bundle = get_questionnaire_details_bundle(qdoc_id, ctx=rev_ctx)
+            self.assertIn(ans_id, bundle["items"])
+            self.assertEqual(bundle["items"][ans_id]["answer"]["question_text"], "Is TLS 1.3 enforced?")
 
 
 if __name__ == "__main__":

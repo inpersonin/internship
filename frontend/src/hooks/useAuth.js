@@ -8,15 +8,22 @@ import {
 } from '../api/client.js';
 import { clearResourceCache } from './useResource.js';
 
+const AUTH_TS_KEY = 'pg_auth_checked_ts';
+
 export function useAuth() {
   const initial = getStoredSession();
   const [token, setToken] = useState(initial.token);
   const [user, setUser] = useState(initial.user);
-  const [checking, setChecking] = useState(Boolean(initial.token));
+  const [checking, setChecking] = useState(Boolean(initial.token && !initial.user));
 
   const handleLogoutLocal = useCallback(() => {
     clearSession();
     clearResourceCache();
+    try {
+      localStorage.removeItem(AUTH_TS_KEY);
+    } catch {
+      // ignore
+    }
     setToken('');
     setUser(null);
     if (typeof window !== 'undefined') {
@@ -55,11 +62,25 @@ export function useAuth() {
       setChecking(false);
       return;
     }
+    try {
+      const checkedTs = Number(localStorage.getItem(AUTH_TS_KEY) || 0);
+      if (user && checkedTs && Date.now() - checkedTs < 5 * 60 * 1000) {
+        setChecking(false);
+        return;
+      }
+    } catch {
+      // ignore storage errors
+    }
     const ctrl = new AbortController();
     apiRequest('/api/auth/me', { signal: ctrl.signal })
       .then((me) => {
         setUser(me);
         saveSession(token, me);
+        try {
+          localStorage.setItem(AUTH_TS_KEY, String(Date.now()));
+        } catch {
+          // ignore
+        }
       })
       .catch(() => {
         // 401 already handled by client.js
@@ -78,6 +99,11 @@ export function useAuth() {
     });
     clearResourceCache();
     saveSession(res.access_token, res.user);
+    try {
+      localStorage.setItem(AUTH_TS_KEY, String(Date.now()));
+    } catch {
+      // ignore
+    }
     setToken(res.access_token);
     setUser(res.user);
     return res.user;

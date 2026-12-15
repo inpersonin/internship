@@ -316,10 +316,26 @@ export function ToastContainer({ toasts, onDismiss }) {
   );
 }
 
+const HEALTH_CACHE_KEY = 'pg_health_ok';
+
 export function WakingBanner({ onHealthReady }) {
   const [status, setStatus] = useState('checking'); // checking | waking | ready
 
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem(HEALTH_CACHE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.ts && Date.now() - parsed.ts < 60000 && parsed.data?.status === 'ok') {
+          setStatus('ready');
+          if (onHealthReady) onHealthReady(parsed.data);
+          return;
+        }
+      }
+    } catch {
+      // ignore
+    }
+
     let active = true;
     let timer = null;
     let slowTimer = null;
@@ -334,6 +350,11 @@ export function WakingBanner({ onHealthReady }) {
         if (!active) return;
         if (res.status === 'ok') {
           setStatus('ready');
+          try {
+            localStorage.setItem(HEALTH_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: res }));
+          } catch {
+            // ignore
+          }
           if (onHealthReady) onHealthReady(res);
         } else {
           setStatus('waking');

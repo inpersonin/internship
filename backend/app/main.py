@@ -401,110 +401,102 @@ def reset_demo_workspace(ctx: RequestContext = Depends(get_request_context)) -> 
 # ---------------------------------------------------------------------------
 
 
-@app.get("/api/summary")
-def get_summary(ctx: RequestContext = Depends(get_request_context)) -> dict:
-    """Lightweight counts for navigation badges + active jobs in 2 SQL queries."""
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT
-                    (SELECT COUNT(*) FROM answers WHERE org_id = %s AND answer_status IN ('NEEDS_REVIEW', 'INSUFFICIENT_EVIDENCE')) AS needs_review,
-                    (SELECT COUNT(*) FROM answers WHERE org_id = %s AND validity_status <> 'CURRENT') AS stale_answers,
-                    (SELECT COUNT(*) FROM claims WHERE org_id = %s AND status = 'UNSUPPORTED') AS unsupported_claims,
-                    (SELECT COUNT(*) FROM claims WHERE org_id = %s AND status = 'EXPIRED') AS expired_evidence,
-                    (SELECT COUNT(*) FROM claims WHERE org_id = %s AND is_commitment = TRUE) AS commitments,
-                    (SELECT COUNT(*) FROM tasks WHERE org_id = %s AND status <> 'RESOLVED') AS open_tasks,
-                    (SELECT COUNT(*) FROM tasks WHERE org_id = %s AND status <> 'RESOLVED' AND (assigned_owner IS NULL OR assigned_owner = '')) AS unassigned_tasks,
-                    (SELECT COUNT(*) FROM jobs WHERE org_id = %s AND status = 'failed') AS failed_jobs
-                """,
-                (ctx.org_id,) * 8,
-            )
-            counts = cur.fetchone()
-            cur.execute(
-                """
-                SELECT id::text AS id, kind, target_id::text AS target_id, status, total, done, failed, current_label
-                FROM jobs
-                WHERE org_id = %s AND status IN ('queued', 'running')
-                ORDER BY created_at DESC
-                LIMIT 5
-                """,
-                (ctx.org_id,),
-            )
-            active_jobs = cur.fetchall()
+def _query_summary(cur, org_id: str) -> dict:
+    cur.execute(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM answers WHERE org_id = %s AND answer_status IN ('NEEDS_REVIEW', 'INSUFFICIENT_EVIDENCE')) AS needs_review,
+            (SELECT COUNT(*) FROM answers WHERE org_id = %s AND validity_status <> 'CURRENT') AS stale_answers,
+            (SELECT COUNT(*) FROM claims WHERE org_id = %s AND status = 'UNSUPPORTED') AS unsupported_claims,
+            (SELECT COUNT(*) FROM claims WHERE org_id = %s AND status = 'EXPIRED') AS expired_evidence,
+            (SELECT COUNT(*) FROM claims WHERE org_id = %s AND is_commitment = TRUE) AS commitments,
+            (SELECT COUNT(*) FROM tasks WHERE org_id = %s AND status <> 'RESOLVED') AS open_tasks,
+            (SELECT COUNT(*) FROM tasks WHERE org_id = %s AND status <> 'RESOLVED' AND (assigned_owner IS NULL OR assigned_owner = '')) AS unassigned_tasks,
+            (SELECT COUNT(*) FROM jobs WHERE org_id = %s AND status = 'failed') AS failed_jobs
+        """,
+        (org_id,) * 8,
+    )
+    counts = cur.fetchone()
+    cur.execute(
+        """
+        SELECT id::text AS id, kind, target_id::text AS target_id, status, total, done, failed, current_label
+        FROM jobs
+        WHERE org_id = %s AND status IN ('queued', 'running')
+        ORDER BY created_at DESC
+        LIMIT 5
+        """,
+        (org_id,),
+    )
+    active_jobs = cur.fetchall()
     return {"counts": counts, "active_jobs": active_jobs}
 
 
-@app.get("/api/dashboard")
-def get_dashboard(ctx: RequestContext = Depends(get_request_context)) -> dict:
-    with get_conn() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT
-                    a_stats.total_questions,
-                    a_stats.questions_answered,
-                    a_stats.approved_questions,
-                    a_stats.needs_review,
-                    a_stats.insufficient_evidence,
-                    a_stats.answers_affected_by_changes,
-                    a_stats.risk_low,
-                    a_stats.risk_medium,
-                    a_stats.risk_high,
-                    a_stats.risk_critical,
-                    c_stats.unsupported_claims,
-                    c_stats.expired_evidence,
-                    c_stats.high_risk_commitments,
-                    t_stats.pending_tasks,
-                    t_stats.unassigned_tasks,
-                    d_stats.kb_documents,
-                    j_stats.running_jobs,
-                    j_stats.failed_jobs
-                FROM (
-                    SELECT
-                        COUNT(*) FILTER (WHERE answer_status IN ('DRAFTED', 'NEEDS_REVIEW', 'APPROVED')) AS questions_answered,
-                        COUNT(*) FILTER (WHERE answer_status = 'APPROVED') AS approved_questions,
-                        COUNT(*) FILTER (WHERE answer_status = 'NEEDS_REVIEW') AS needs_review,
-                        COUNT(*) FILTER (WHERE answer_status = 'INSUFFICIENT_EVIDENCE') AS insufficient_evidence,
-                        COUNT(*) FILTER (WHERE validity_status <> 'CURRENT') AS answers_affected_by_changes,
-                        COUNT(*) FILTER (WHERE risk_level = 'LOW') AS risk_low,
-                        COUNT(*) FILTER (WHERE risk_level = 'MEDIUM') AS risk_medium,
-                        COUNT(*) FILTER (WHERE risk_level = 'HIGH') AS risk_high,
-                        COUNT(*) FILTER (WHERE risk_level = 'CRITICAL') AS risk_critical,
-                        COUNT(*) AS total_questions
-                    FROM answers WHERE org_id = %s
-                ) a_stats,
-                (
-                    SELECT
-                        COUNT(*) FILTER (WHERE status = 'UNSUPPORTED') AS unsupported_claims,
-                        COUNT(*) FILTER (WHERE status = 'EXPIRED') AS expired_evidence,
-                        COUNT(*) FILTER (WHERE is_commitment = TRUE) AS high_risk_commitments
-                    FROM claims WHERE org_id = %s
-                ) c_stats,
-                (
-                    SELECT
-                        COUNT(*) FILTER (WHERE status <> 'RESOLVED') AS pending_tasks,
-                        COUNT(*) FILTER (WHERE status <> 'RESOLVED' AND (assigned_owner IS NULL OR assigned_owner = '')) AS unassigned_tasks
-                    FROM tasks WHERE org_id = %s
-                ) t_stats,
-                (
-                    SELECT COUNT(*) AS kb_documents
-                    FROM documents WHERE org_id = %s AND doc_kind = 'knowledge_base'
-                ) d_stats,
-                (
-                    SELECT
-                        COUNT(*) FILTER (WHERE status IN ('queued', 'running')) AS running_jobs,
-                        COUNT(*) FILTER (WHERE status = 'failed') AS failed_jobs
-                    FROM jobs WHERE org_id = %s
-                ) j_stats
-                """,
-                (ctx.org_id,) * 5,
-            )
-            stats = cur.fetchone()
-
+def _query_dashboard(cur, org_id: str, role: str) -> dict:
+    cur.execute(
+        """
+        SELECT
+            a_stats.total_questions,
+            a_stats.questions_answered,
+            a_stats.approved_questions,
+            a_stats.needs_review,
+            a_stats.insufficient_evidence,
+            a_stats.answers_affected_by_changes,
+            a_stats.risk_low,
+            a_stats.risk_medium,
+            a_stats.risk_high,
+            a_stats.risk_critical,
+            c_stats.unsupported_claims,
+            c_stats.expired_evidence,
+            c_stats.high_risk_commitments,
+            t_stats.pending_tasks,
+            t_stats.unassigned_tasks,
+            d_stats.kb_documents,
+            j_stats.running_jobs,
+            j_stats.failed_jobs
+        FROM (
+            SELECT
+                COUNT(*) FILTER (WHERE answer_status IN ('DRAFTED', 'NEEDS_REVIEW', 'APPROVED')) AS questions_answered,
+                COUNT(*) FILTER (WHERE answer_status = 'APPROVED') AS approved_questions,
+                COUNT(*) FILTER (WHERE answer_status = 'NEEDS_REVIEW') AS needs_review,
+                COUNT(*) FILTER (WHERE answer_status = 'INSUFFICIENT_EVIDENCE') AS insufficient_evidence,
+                COUNT(*) FILTER (WHERE validity_status <> 'CURRENT') AS answers_affected_by_changes,
+                COUNT(*) FILTER (WHERE risk_level = 'LOW') AS risk_low,
+                COUNT(*) FILTER (WHERE risk_level = 'MEDIUM') AS risk_medium,
+                COUNT(*) FILTER (WHERE risk_level = 'HIGH') AS risk_high,
+                COUNT(*) FILTER (WHERE risk_level = 'CRITICAL') AS risk_critical,
+                COUNT(*) AS total_questions
+            FROM answers WHERE org_id = %s
+        ) a_stats,
+        (
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'UNSUPPORTED') AS unsupported_claims,
+                COUNT(*) FILTER (WHERE status = 'EXPIRED') AS expired_evidence,
+                COUNT(*) FILTER (WHERE is_commitment = TRUE) AS high_risk_commitments
+            FROM claims WHERE org_id = %s
+        ) c_stats,
+        (
+            SELECT
+                COUNT(*) FILTER (WHERE status <> 'RESOLVED') AS pending_tasks,
+                COUNT(*) FILTER (WHERE status <> 'RESOLVED' AND (assigned_owner IS NULL OR assigned_owner = '')) AS unassigned_tasks
+            FROM tasks WHERE org_id = %s
+        ) t_stats,
+        (
+            SELECT COUNT(*) AS kb_documents
+            FROM documents WHERE org_id = %s AND doc_kind = 'knowledge_base'
+        ) d_stats,
+        (
+            SELECT
+                COUNT(*) FILTER (WHERE status IN ('queued', 'running')) AS running_jobs,
+                COUNT(*) FILTER (WHERE status = 'failed') AS failed_jobs
+            FROM jobs WHERE org_id = %s
+        ) j_stats
+        """,
+        (org_id,) * 5,
+    )
+    stats = cur.fetchone()
     return {
-        "org_id": ctx.org_id,
-        "role": ctx.role,
+        "org_id": org_id,
+        "role": role,
         "metrics": {
             "total_questions": stats["total_questions"],
             "questions_answered": stats["questions_answered"],
@@ -528,6 +520,129 @@ def get_dashboard(ctx: RequestContext = Depends(get_request_context)) -> dict:
             },
         },
         "models": settings.model_disclosure(),
+    }
+
+
+@app.get("/api/summary")
+def get_summary(ctx: RequestContext = Depends(get_request_context)) -> dict:
+    """Lightweight counts for navigation badges + active jobs in 2 SQL queries."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            return _query_summary(cur, ctx.org_id)
+
+
+@app.get("/api/dashboard")
+def get_dashboard(ctx: RequestContext = Depends(get_request_context)) -> dict:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            return _query_dashboard(cur, ctx.org_id, ctx.role)
+
+
+@app.get("/api/bootstrap")
+def get_bootstrap(ctx: RequestContext = Depends(get_request_context)) -> dict:
+    """Preload core workspace resources in a single HTTP request so page switches are instantaneous."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            summary = _query_summary(cur, ctx.org_id)
+            dashboard = _query_dashboard(cur, ctx.org_id, ctx.role)
+            cur.execute(
+                """
+                SELECT
+                    d.id::text AS id, d.title, d.filename, d.created_at,
+                    COUNT(a.id) AS total_questions,
+                    COUNT(a.id) FILTER (WHERE a.answer_status = 'APPROVED') AS approved_count,
+                    COUNT(a.id) FILTER (WHERE a.answer_status = 'NEEDS_REVIEW') AS needs_review_count,
+                    COUNT(a.id) FILTER (WHERE a.answer_status = 'INSUFFICIENT_EVIDENCE') AS insufficient_count,
+                    COUNT(a.id) FILTER (WHERE a.answer_status = 'DRAFTED') AS drafted_count,
+                    COUNT(a.id) FILTER (WHERE a.answer_status = 'REJECTED') AS rejected_count
+                FROM documents d
+                LEFT JOIN answers a ON a.questionnaire_doc_id = d.id AND a.org_id = d.org_id
+                WHERE d.org_id = %s AND d.doc_kind = 'questionnaire'
+                GROUP BY d.id
+                ORDER BY d.created_at DESC
+                """,
+                (ctx.org_id,),
+            )
+            questionnaires = cur.fetchall()
+            documents = None
+            if ctx.role == "admin":
+                cur.execute(
+                    """
+                    SELECT
+                        d.id::text AS id, d.title, d.category, d.filename, d.status AS doc_status, d.created_at,
+                        dv.id::text AS version_id, COALESCE(dv.version_number, 1) AS version_number,
+                        COALESCE(dv.status, d.status) AS status,
+                        dv.effective_date, dv.expiry_date, dv.validity_period, dv.scope_tag,
+                        (SELECT COUNT(*) FROM passages p WHERE p.document_version_id = dv.id) AS passage_count,
+                        (SELECT COUNT(*) FROM passages p WHERE p.document_version_id = dv.id AND p.contains_injection_warning = TRUE) AS injection_warnings,
+                        (SELECT COUNT(*) FROM documents d2 WHERE d2.org_id = d.org_id AND d2.doc_kind = 'knowledge_base' AND d2.filename = d.filename) AS duplicate_count
+                    FROM documents d
+                    LEFT JOIN document_versions dv ON dv.id = d.current_version_id
+                    WHERE d.org_id = %s AND d.doc_kind = 'knowledge_base'
+                    ORDER BY d.created_at DESC
+                    """,
+                    (ctx.org_id,),
+                )
+                documents = cur.fetchall()
+
+            first_answers = None
+            first_q_id = questionnaires[0]["id"] if questionnaires else None
+            if first_q_id:
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(*) AS filtered_total,
+                        COUNT(*) AS all_total,
+                        COUNT(*) FILTER (WHERE a.answer_status IN ('APPROVED', 'REJECTED')) AS reviewed_count,
+                        ARRAY(
+                            SELECT DISTINCT a4.sheet_name FROM answers a4
+                            WHERE a4.org_id = %s AND a4.questionnaire_doc_id = %s AND a4.sheet_name IS NOT NULL
+                            ORDER BY a4.sheet_name ASC
+                        ) AS sheets
+                    FROM answers a
+                    WHERE a.org_id = %s AND a.questionnaire_doc_id = %s
+                    """,
+                    (ctx.org_id, first_q_id, ctx.org_id, first_q_id),
+                )
+                c_row = cur.fetchone()
+                cur.execute(
+                    """
+                    SELECT
+                        a.id::text AS id, a.question_index, a.sheet_name, a.row_index,
+                        a.question_text, a.detail_mode, a.answer_status, a.validity_status,
+                        a.risk_level, a.auditor_verdict,
+                        (a.edited_text IS NOT NULL) AS has_edit,
+                        jsonb_array_length(a.commitment_flags) AS commitment_count,
+                        jsonb_array_length(a.consistency_flags) AS consistency_count,
+                        a.updated_at
+                    FROM answers a
+                    WHERE a.org_id = %s AND a.questionnaire_doc_id = %s
+                    ORDER BY
+                        CASE a.answer_status WHEN 'APPROVED' THEN 1 WHEN 'REJECTED' THEN 1 ELSE 0 END ASC,
+                        CASE a.risk_level WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END ASC,
+                        a.question_index ASC
+                    LIMIT 50 OFFSET 0
+                    """,
+                    (ctx.org_id, first_q_id),
+                )
+                first_items = cur.fetchall()
+                first_answers = {
+                    "questionnaire_id": first_q_id,
+                    "items": first_items,
+                    "total": c_row["filtered_total"],
+                    "all_total": c_row["all_total"],
+                    "reviewed_count": c_row["reviewed_count"],
+                    "sheets": c_row.get("sheets") or [],
+                    "limit": 50,
+                    "offset": 0,
+                }
+
+    return {
+        "summary": summary,
+        "dashboard": dashboard,
+        "questionnaires": questionnaires,
+        "documents": documents,
+        "first_answers": first_answers,
     }
 
 
@@ -1819,23 +1934,19 @@ def list_questionnaire_answers(
                 params.append(f"%{search.strip()}%")
 
             cur.execute(
-                "SELECT DISTINCT sheet_name FROM answers WHERE org_id = %s AND questionnaire_doc_id = %s ORDER BY sheet_name ASC",
-                (ctx.org_id, doc_id),
-            )
-            sheets = [r["sheet_name"] for r in cur.fetchall() if r.get("sheet_name")]
-
-            cur.execute(
                 f"""
                 SELECT
                     COUNT(*) AS filtered_total,
                     (SELECT COUNT(*) FROM answers a2 WHERE a2.org_id = %s AND a2.questionnaire_doc_id = %s) AS all_total,
-                    (SELECT COUNT(*) FROM answers a3 WHERE a3.org_id = %s AND a3.questionnaire_doc_id = %s AND a3.answer_status IN ('APPROVED', 'REJECTED')) AS reviewed_count
+                    (SELECT COUNT(*) FROM answers a3 WHERE a3.org_id = %s AND a3.questionnaire_doc_id = %s AND a3.answer_status IN ('APPROVED', 'REJECTED')) AS reviewed_count,
+                    ARRAY(SELECT DISTINCT a4.sheet_name FROM answers a4 WHERE a4.org_id = %s AND a4.questionnaire_doc_id = %s AND a4.sheet_name IS NOT NULL ORDER BY a4.sheet_name ASC) AS sheets
                 FROM answers a
                 {where}
                 """,
-                [ctx.org_id, doc_id, ctx.org_id, doc_id] + params,
+                [ctx.org_id, doc_id, ctx.org_id, doc_id, ctx.org_id, doc_id] + params,
             )
             counts_row = cur.fetchone()
+            sheets = counts_row.get("sheets") or []
 
             order_sql = (
                 """
@@ -1883,6 +1994,139 @@ def list_questionnaire_answers(
         "limit": limit,
         "offset": offset,
     }
+
+
+@app.get("/api/questionnaires/{doc_id}/details-bundle")
+def get_questionnaire_details_bundle(
+    doc_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    """Batch-fetch full answer details for a questionnaire in one HTTP round trip so switching questions is instant."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT * FROM answers
+                WHERE org_id = %s AND questionnaire_doc_id = %s
+                ORDER BY question_index ASC
+                LIMIT 200
+                """,
+                (ctx.org_id, doc_id),
+            )
+            ans_rows = cur.fetchall() or []
+            if not ans_rows:
+                return {"items": {}}
+
+            ans_ids = [str(r["id"]) for r in ans_rows]
+            claims_by_ans: dict[str, list[dict]] = {aid: [] for aid in ans_ids}
+            approvals_by_ans: dict[str, list[dict]] = {aid: [] for aid in ans_ids}
+            audit_by_ans: dict[str, list[dict]] = {aid: [] for aid in ans_ids}
+            tasks_by_ans: dict[str, list[dict]] = {aid: [] for aid in ans_ids}
+            doc_ids_by_ans: dict[str, set[str]] = {aid: set() for aid in ans_ids}
+
+            cur.execute(
+                """
+                SELECT
+                    c.answer_id::text AS answer_id,
+                    c.id::text AS id, c.claim_index, c.claim_text, c.status, c.applicable_scope,
+                    c.rationale, c.is_commitment, c.commitment_details,
+                    ce.relation_type, ce.similarity_score, ce.evidence_date,
+                    ce.expiry_date, ce.validity_period, ce.evidence_valid_at_check,
+                    p.id::text AS passage_id, p.page_or_section, p.text AS passage_text,
+                    d.id::text AS doc_id, d.title AS doc_title
+                FROM claims c
+                LEFT JOIN claim_evidence ce ON ce.claim_id = c.id
+                LEFT JOIN passages p ON p.id = ce.passage_id
+                LEFT JOIN document_versions dv ON dv.id = ce.document_version_id
+                LEFT JOIN documents d ON d.id = dv.document_id
+                WHERE c.org_id = %s AND c.answer_id::text = ANY(%s)
+                ORDER BY c.claim_index ASC
+                """,
+                (ctx.org_id, ans_ids),
+            )
+            all_doc_ids: set[str] = set()
+            for cr in cur.fetchall() or []:
+                aid = cr["answer_id"]
+                claims_by_ans.setdefault(aid, []).append(cr)
+                if cr.get("doc_id"):
+                    doc_ids_by_ans.setdefault(aid, set()).add(cr["doc_id"])
+                    all_doc_ids.add(cr["doc_id"])
+
+            cur.execute(
+                """
+                SELECT answer_id::text AS answer_id, id::text AS id, decision, approved_text,
+                       approver_name, approver_role, was_override, override_reason,
+                       risk_at_approval, notes, created_at
+                FROM approvals
+                WHERE org_id = %s AND answer_id::text = ANY(%s)
+                ORDER BY created_at DESC
+                """,
+                (ctx.org_id, ans_ids),
+            )
+            for ap in cur.fetchall() or []:
+                approvals_by_ans.setdefault(ap["answer_id"], []).append(ap)
+
+            cur.execute(
+                """
+                SELECT entity_id::text AS answer_id, action, actor, actor_role, payload, created_at
+                FROM audit_log
+                WHERE org_id = %s AND entity_type = 'answer' AND entity_id::text = ANY(%s)
+                ORDER BY created_at DESC
+                """,
+                (ctx.org_id, ans_ids),
+            )
+            for ah in cur.fetchall() or []:
+                lst = audit_by_ans.setdefault(ah["answer_id"], [])
+                if len(lst) < 30:
+                    lst.append(ah)
+
+            cur.execute(
+                """
+                SELECT id::text AS id, answer_id::text AS answer_id, task_type, title, status, priority,
+                       assigned_owner, resolved_by_version_id::text AS resolved_by_version_id, created_at
+                FROM tasks
+                WHERE org_id = %s AND answer_id::text = ANY(%s)
+                ORDER BY created_at DESC
+                """,
+                (ctx.org_id, ans_ids),
+            )
+            for tk in cur.fetchall() or []:
+                lst = tasks_by_ans.setdefault(tk["answer_id"], [])
+                if len(lst) < 20:
+                    lst.append(tk)
+
+            doc_events: dict[str, list[dict]] = {}
+            if all_doc_ids:
+                cur.execute(
+                    """
+                    SELECT entity_id::text AS entity_id, action, actor, actor_role, payload, created_at
+                    FROM audit_log
+                    WHERE org_id = %s AND entity_type = 'document' AND entity_id::text = ANY(%s)
+                    ORDER BY created_at DESC
+                    """,
+                    (ctx.org_id, list(all_doc_ids)),
+                )
+                for eh in cur.fetchall() or []:
+                    doc_events.setdefault(eh["entity_id"], []).append(eh)
+
+            bundle: dict[str, dict] = {}
+            for a in ans_rows:
+                aid = str(a["id"])
+                a_out = dict(a)
+                a_out["id"] = aid
+                ev_hist: list[dict] = []
+                for did in doc_ids_by_ans.get(aid, ()):
+                    ev_hist.extend(doc_events.get(did, []))
+                ev_hist.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+                bundle[aid] = {
+                    "answer": a_out,
+                    "claims": claims_by_ans.get(aid, []),
+                    "approvals": approvals_by_ans.get(aid, []),
+                    "audit_history": audit_by_ans.get(aid, []),
+                    "task_history": tasks_by_ans.get(aid, []),
+                    "evidence_history": ev_hist[:20],
+                }
+    return {"items": bundle}
 
 
 @app.get("/api/answers/{answer_id}")

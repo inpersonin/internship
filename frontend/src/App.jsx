@@ -2,7 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api/client.js';
 import { useAuth } from './hooks/useAuth.js';
 import { useHashRoute } from './hooks/useHashRoute.js';
-import { invalidateResourceKey, useResource } from './hooks/useResource.js';
+import {
+  invalidateResourceKey,
+  isCacheFresh,
+  seedPersistentCache,
+  useResource,
+} from './hooks/useResource.js';
 import { ConfirmDialog, Skeleton, ToastContainer, WakingBanner, useToast } from './components/ui.jsx';
 import Layout from './components/Layout.jsx';
 import LoginPage from './pages/LoginPage.jsx';
@@ -89,8 +94,45 @@ export default function App() {
   const summaryRes = useResource(
     user ? `summary:${user.org_id}` : null,
     (signal) => apiRequest('/api/summary', { signal }),
-    { enabled: Boolean(token && user), pollMs: 12000 }
+    { enabled: Boolean(token && user), pollMs: 12000, staleTimeMs: 10000 }
   );
+
+  useEffect(() => {
+    if (!token || !user?.org_id) return;
+    const orgId = user.org_id;
+    if (isCacheFresh(`dashboard:${orgId}`, 25000) && isCacheFresh(`questionnaires:${orgId}`, 25000)) {
+      return;
+    }
+    const ctrl = new AbortController();
+    apiRequest('/api/bootstrap', { signal: ctrl.signal })
+      .then((res) => {
+        if (ctrl.signal.aborted || !res) return;
+        const seeds = {
+          [`summary:${orgId}`]: res.summary,
+          [`dashboard:${orgId}`]: res.dashboard,
+          [`questionnaires:${orgId}`]: res.questionnaires,
+          questionnaires: res.questionnaires,
+        };
+        if (Array.isArray(res.documents)) {
+          seeds.documents = res.documents;
+        }
+        if (res.first_answers?.questionnaire_id) {
+          const fa = res.first_answers;
+          seeds[`answers:${orgId}:${fa.questionnaire_id}::::false:false:false::0`] = {
+            items: fa.items,
+            total: fa.total,
+            all_total: fa.all_total,
+            reviewed_count: fa.reviewed_count,
+            sheets: fa.sheets,
+            limit: fa.limit,
+            offset: fa.offset,
+          };
+        }
+        seedPersistentCache(seeds);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [token, user?.org_id]);
 
   if (checking && !user) {
     return (
