@@ -1,0 +1,32 @@
+name: Run Linux Evaluation (BAAI/bge-small-en-v1.5)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - name: Install evaluation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install --no-cache-dir numpy openpyxl pypdf python-docx pymupdf pydantic requests sentence-transformers --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Run 60-Question Evaluation with BAAI/bge-small-en-v1.5
+        env:
+          EMBEDDING_BACKEND: sentence_transformers
+          LLM_PROVIDER: mock
+          AUDITOR_BACKEND: mock
+          PROOFGUARD_TEST_MODE: "1"
+        run: |
+          PYTHONPATH=backend python evaluation/run_eval.py --embedding-backend sentence_transformers
+          echo "=== SUMMARY ==="
+          python -c "import json; d=json.loads(open('evaluation/eval_results.json').read()); d.pop('per_question', None); print(json.dumps(d, indent=2))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-bge
+          path: evaluation/eval_results.json
