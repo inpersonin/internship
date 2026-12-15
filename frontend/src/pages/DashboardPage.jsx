@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { apiRequest } from '../api/client.js';
 import { clearResourceCache, useResource } from '../hooks/useResource.js';
 import { Button, ConfirmDialog, ErrorPanel, Skeleton, StatusChip } from '../components/ui.jsx';
+import { toHashHref } from '../hooks/useHashRoute.js';
 
 export default function DashboardPage({ user, navigate, pushToast }) {
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
@@ -115,9 +116,14 @@ export default function DashboardPage({ user, navigate, pushToast }) {
               Reset demo data
             </Button>
           )}
-          <Button size="sm" onClick={() => navigate('/review')}>
-            Open Review Queue
-          </Button>
+          <a
+            href="#/review"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium inline-flex items-center justify-center gap-2 transition-colors bg-blue-600 hover:bg-blue-500 text-white"
+          >
+            Open Review Queue ↗
+          </a>
         </div>
       </div>
 
@@ -125,19 +131,32 @@ export default function DashboardPage({ user, navigate, pushToast }) {
       <section className="space-y-3">
         <h3 className="text-sm font-semibold text-slate-200 uppercase tracking-wider">Needs Attention</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-          {attentionItems.map((item) => (
-            <button
-              key={item.label}
-              onClick={() => navigate(item.to)}
-              className="text-left bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 rounded-xl p-4 space-y-2 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-white">{item.label}</span>
-                <StatusChip status={item.count > 0 ? item.tone : 'CURRENT'} label={`${item.count}`} />
-              </div>
-              <p className="text-xs text-slate-400">{item.hint}</p>
-            </button>
-          ))}
+          {attentionItems.map((item) => {
+            const href = toHashHref(item.to);
+            const openNew = item.to.startsWith('/review');
+            return (
+              <a
+                key={item.label}
+                href={href}
+                target={openNew ? '_blank' : undefined}
+                rel={openNew ? 'noopener noreferrer' : undefined}
+                onClick={(e) => {
+                  if (openNew || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  navigate(item.to);
+                }}
+                className="block text-left bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 rounded-xl p-4 space-y-2 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-semibold text-white">
+                    {item.label}{openNew ? ' ↗' : ''}
+                  </span>
+                  <StatusChip status={item.count > 0 ? item.tone : 'CURRENT'} label={`${item.count}`} />
+                </div>
+                <p className="text-xs text-slate-400">{item.hint}</p>
+              </a>
+            );
+          })}
         </div>
       </section>
 

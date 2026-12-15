@@ -59,6 +59,7 @@ from app.models import (
     HealthResponse,
     LoginRequest,
     PassageMetadataUpdate,
+    SaveSimulationRequest,
     TaskCreateRequest,
     TaskUpdateRequest,
     UpdateUserRequest,
@@ -1081,6 +1082,108 @@ def simulate_impact(
     return result
 
 
+@app.get("/api/impact/simulations")
+def list_saved_simulations(
+    ctx: RequestContext = Depends(get_request_context),
+) -> list[dict]:
+    """List saved What-If simulations for the org (stored append-only in audit_log)."""
+    require_admin(ctx)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT entity_id::text AS id, actor, payload, created_at
+                FROM audit_log
+                WHERE org_id = %s
+                  AND entity_type = 'simulation'
+                  AND action = 'SIMULATION_SAVED'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM audit_log del
+                      WHERE del.org_id = audit_log.org_id
+                        AND del.entity_type = 'simulation'
+                        AND del.entity_id = audit_log.entity_id
+                        AND del.action = 'SIMULATION_DELETED'
+                  )
+                ORDER BY created_at DESC
+                LIMIT 25
+                """,
+                (ctx.org_id,),
+            )
+            rows = cur.fetchall() or []
+    out = []
+    for r in rows:
+        p = r.get("payload") or {}
+        out.append(
+            {
+                "id": r["id"],
+                "title": p.get("title") or p.get("hypothetical_change") or "Saved Simulation",
+                "hypothetical_change": p.get("hypothetical_change") or "",
+                "questionnaire_doc_id": p.get("questionnaire_doc_id"),
+                "result": p.get("result") or {},
+                "saved_by": r.get("actor"),
+                "created_at": r.get("created_at"),
+            }
+        )
+    return out
+
+
+@app.post("/api/impact/simulations", status_code=201)
+def save_simulation(
+    body: SaveSimulationRequest,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    """Save a What-If simulation snapshot so admins can revisit it after leaving Impact."""
+    require_admin(ctx)
+    sim_id = str(uuid.uuid4())
+    title = (body.title or body.hypothetical_change).strip()[:140]
+    payload = {
+        "id": sim_id,
+        "title": title,
+        "hypothetical_change": body.hypothetical_change.strip(),
+        "questionnaire_doc_id": body.questionnaire_doc_id,
+        "result": body.result,
+    }
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
+                VALUES (%s, 'simulation', %s, 'SIMULATION_SAVED', %s, %s, %s::jsonb)
+                RETURNING created_at
+                """,
+                (ctx.org_id, sim_id, ctx.user_name, ctx.role, json.dumps(payload)),
+            )
+            row = cur.fetchone()
+    return {
+        "id": sim_id,
+        "title": title,
+        "hypothetical_change": payload["hypothetical_change"],
+        "questionnaire_doc_id": body.questionnaire_doc_id,
+        "result": body.result,
+        "saved_by": ctx.user_name,
+        "created_at": row["created_at"] if row else None,
+    }
+
+
+@app.delete("/api/impact/simulations/{sim_id}")
+def delete_saved_simulation(
+    sim_id: str,
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    """Archive/delete a saved simulation bookmark while keeping audit_log append-only."""
+    require_admin(ctx)
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO audit_log (org_id, entity_type, entity_id, action, actor, actor_role, payload)
+                VALUES (%s, 'simulation', %s, 'SIMULATION_DELETED', %s, %s, '{}'::jsonb)
+                """,
+                (ctx.org_id, sim_id, ctx.user_name, ctx.role),
+            )
+    return {"deleted": True, "id": sim_id}
+
+
 # ---------------------------------------------------------------------------
 # Questionnaires, Answers & Review Workflows
 # ---------------------------------------------------------------------------
@@ -1805,7 +1908,7 @@ def get_answer_detail(
                     ce.relation_type, ce.similarity_score, ce.evidence_date,
                     ce.expiry_date, ce.validity_period, ce.evidence_valid_at_check,
                     p.id::text AS passage_id, p.page_or_section, p.text AS passage_text,
-                    d.title AS doc_title
+                    d.id::text AS doc_id, d.title AS doc_title
                 FROM claims c
                 LEFT JOIN claim_evidence ce ON ce.claim_id = c.id
                 LEFT JOIN passages p ON p.id = ce.passage_id
@@ -1855,12 +1958,28 @@ def get_answer_detail(
             )
             task_history = cur.fetchall()
 
+            doc_ids = list({c["doc_id"] for c in claims if c.get("doc_id")})
+            evidence_history: list[dict] = []
+            if doc_ids:
+                cur.execute(
+                    """
+                    SELECT entity_id::text AS entity_id, action, actor, actor_role, payload, created_at
+                    FROM audit_log
+                    WHERE org_id = %s AND entity_type = 'document' AND entity_id::text = ANY(%s)
+                    ORDER BY created_at DESC
+                    LIMIT 20
+                    """,
+                    (ctx.org_id, doc_ids),
+                )
+                evidence_history = cur.fetchall() or []
+
     return {
         "answer": ans,
         "claims": claims,
         "approvals": approvals,
         "audit_history": history,
         "task_history": task_history,
+        "evidence_history": evidence_history,
     }
 
 

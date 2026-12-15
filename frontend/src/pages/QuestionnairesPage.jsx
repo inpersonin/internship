@@ -373,9 +373,14 @@ export function QuestionnairesPage({ navigate, pushToast }) {
             <Button loading={startingJob} disabled={Boolean(isJobLive)} onClick={startRun}>
               {isJobLive ? 'Verification Running...' : 'Run Verification'}
             </Button>
-            <Button variant="secondary" onClick={() => navigate('#/review')}>
-              Open Review Queue
-            </Button>
+            <a
+              href="#/review"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-sm rounded-lg font-medium inline-flex items-center justify-center gap-2 transition-colors bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700"
+            >
+              Open Review Queue ↗
+            </a>
             <Button
               variant="success"
               loading={exportingType === 'excel'}

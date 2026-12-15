@@ -4,6 +4,7 @@ import { invalidateResourceKey, useResource } from '../hooks/useResource.js';
 import {
   Button,
   ConfirmDialog,
+  Drawer,
   EmptyState,
   ErrorPanel,
   ProgressBar,
@@ -944,11 +945,20 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                     <StatusChip status={activeAns.validity_status} />
                     <Button
                       size="sm"
-                      variant="ghost"
-                      onClick={() => setHistoryOpen((o) => !o)}
+                      variant="secondary"
+                      onClick={() => setHistoryOpen(true)}
                     >
-                      History ({(detailData?.audit_history?.length || 0) + (detailData?.task_history?.length || 0)})
+                      History ({Math.max(1, (detailData?.audit_history?.length || 0) + (detailData?.approvals?.length || 0) + (detailData?.task_history?.length || 0) + (detailData?.evidence_history?.length || 0))})
                     </Button>
+                    <a
+                      href={`#/review/${activeAns.id}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open this question in a new tab"
+                      className="min-h-[32px] px-2 inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition-colors"
+                    >
+                      ↗
+                    </a>
                   </div>
                 </div>
                 <h3 className="text-base font-semibold text-white">{activeAns.question_text}</h3>
@@ -1259,62 +1269,188 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                   ))}
                 </div>
               )}
-
-              {historyOpen && (
-                <div className="pt-3 border-t border-slate-800 space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-200">
-                      Question Modification &amp; Evidence History
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setHistoryOpen(false)}
-                      className="text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                  {(detailData?.task_history || []).map((t) => (
-                    <div key={t.id} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-0.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-blue-300">Task: {t.title}</span>
-                        <StatusChip status={t.status} />
-                      </div>
-                      <div className="text-slate-400">
-                        {formatLabel(t.task_type)} · Priority: {formatLabel(t.priority)}
-                        {t.assigned_owner ? ` · Owner: ${t.assigned_owner}` : ''}
-                        {t.resolved_by_version_id ? ' · New evidence document attached' : ''}
-                      </div>
-                    </div>
-                  ))}
-                  {(detailData?.audit_history || []).length === 0 ? (
-                    <div className="text-slate-500">No modification events logged yet.</div>
-                  ) : (
-                    detailData.audit_history.map((h, i) => (
-                      <div key={i} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-100">{formatLabel(h.action)}</span>
-                          <span className="text-slate-400">
-                            {h.actor} ({formatLabel(h.actor_role)}) · {new Date(h.created_at).toLocaleString()}
-                          </span>
-                        </div>
-                        {h.payload && Object.keys(h.payload).length > 0 && (
-                          <div className="text-slate-400 break-words">
-                            {h.payload.text && <div>Text: "{String(h.payload.text).slice(0, 140)}"</div>}
-                            {h.payload.answer_status && <div>Status: {formatLabel(h.payload.answer_status)} · Risk: {formatLabel(h.payload.risk_level)}</div>}
-                            {h.payload.attestation_reason && <div>Attestation: {h.payload.attestation_reason}</div>}
-                            {h.payload.filename && <div>Evidence file: {h.payload.filename}</div>}
-                          </div>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
             </div>
           ) : null}
         </div>
       </div>
+
+      {/* Question Modification & Evidence History Drawer */}
+      <Drawer
+        open={historyOpen && Boolean(activeAns)}
+        onClose={() => setHistoryOpen(false)}
+        title={`Q${activeAns?.question_index || ''} History & Evidence Lineage`}
+        side="right"
+      >
+        {activeAns && (
+          <div className="space-y-4 text-xs">
+            <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1">
+              <div className="font-semibold text-slate-200">{activeAns.question_text}</div>
+              <div className="text-slate-400">
+                Current Status: <span className="text-slate-200">{formatLabel(activeAns.answer_status)}</span> ·{' '}
+                Risk: <span className="text-slate-200">{formatLabel(activeAns.risk_level)}</span> ·{' '}
+                Validity: <span className="text-slate-200">{formatLabel(activeAns.validity_status)}</span>
+              </div>
+              {activeAns.updated_at && (
+                <div className="text-slate-500">
+                  Last Updated: {new Date(activeAns.updated_at).toLocaleString()}
+                </div>
+              )}
+            </div>
+
+            {(detailData?.approvals || []).length > 0 && (
+              <div className="space-y-2">
+                <div className="font-semibold uppercase text-slate-400">Approval Decisions</div>
+                {detailData.approvals.map((ap) => (
+                  <div key={ap.id} className="bg-slate-950 border border-emerald-900/50 rounded-lg p-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <StatusChip status={ap.decision} />
+                      <span className="text-slate-400">
+                        {ap.created_at ? new Date(ap.created_at).toLocaleString() : '—'}
+                      </span>
+                    </div>
+                    <div className="text-slate-200">
+                      {ap.approver_name} ({formatLabel(ap.approver_role)}) · Risk: {formatLabel(ap.risk_at_approval)}
+                    </div>
+                    {ap.was_override && (
+                      <div className="text-amber-300">Override Reason: {ap.override_reason}</div>
+                    )}
+                    {ap.notes && <div className="text-slate-400">Notes: {ap.notes}</div>}
+                    {ap.approved_text && (
+                      <div className="text-slate-400 italic break-words">
+                        Snapshot: "{String(ap.approved_text).slice(0, 180)}"
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(detailData?.task_history || []).length > 0 && (
+              <div className="space-y-2">
+                <div className="font-semibold uppercase text-slate-400">Evidence Tasks &amp; Requests</div>
+                {detailData.task_history.map((t) => (
+                  <div key={t.id} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-blue-300">{t.title}</span>
+                      <StatusChip status={t.status} />
+                    </div>
+                    <div className="text-slate-400">
+                      {formatLabel(t.task_type)} · Priority: {formatLabel(t.priority)}
+                      {t.assigned_owner ? ` · Owner: ${t.assigned_owner}` : ''}
+                    </div>
+                    {t.resolved_by_version_id && (
+                      <div className="text-emerald-300">Resolved with uploaded evidence document</div>
+                    )}
+                    {t.created_at && (
+                      <div className="text-slate-500">{new Date(t.created_at).toLocaleString()}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              <div className="font-semibold uppercase text-slate-400">Modification Timeline</div>
+              {(detailData?.audit_history || []).length === 0 ? (
+                <div className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-100">Initial Seed / Draft Baseline</span>
+                    <span className="text-slate-400">
+                      {activeAns.created_at ? new Date(activeAns.created_at).toLocaleString() : 'Seeded'}
+                    </span>
+                  </div>
+                  <div className="text-slate-400">
+                    Generator: {activeAns.model_info?.generator_model || 'Deterministic Mock / Gemini'} ·{' '}
+                    Claims decomposed: {claims.length}
+                  </div>
+                  {activeAns.draft_text && (
+                    <div className="text-slate-300 break-words">
+                      Draft: "{String(activeAns.draft_text).slice(0, 200)}"
+                    </div>
+                  )}
+                </div>
+              ) : (
+                detailData.audit_history.map((h, i) => (
+                  <div key={i} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="font-semibold text-slate-100">{formatLabel(h.action)}</span>
+                      <span className="text-slate-400">
+                        {h.created_at ? new Date(h.created_at).toLocaleString() : '—'}
+                      </span>
+                    </div>
+                    <div className="text-slate-400">
+                      By {h.actor} ({formatLabel(h.actor_role)})
+                    </div>
+                    {h.payload && Object.keys(h.payload).length > 0 && (
+                      <div className="text-slate-300 space-y-0.5 break-words pt-1 border-t border-slate-800/70">
+                        {h.payload.answer_status && (
+                          <div>
+                            Status: {formatLabel(h.payload.answer_status)}
+                            {h.payload.risk_level ? ` · Risk: ${formatLabel(h.payload.risk_level)}` : ''}
+                            {h.payload.auditor_verdict ? ` · Auditor: ${formatLabel(h.payload.auditor_verdict)}` : ''}
+                          </div>
+                        )}
+                        {h.payload.reason && <div>Reason: {h.payload.reason}</div>}
+                        {h.payload.override_reason && <div>Override Reason: {h.payload.override_reason}</div>}
+                        {h.payload.attestation_reason && <div>Attestation: {h.payload.attestation_reason}</div>}
+                        {h.payload.attestation_info?.label && (
+                          <div className="text-amber-300">{h.payload.attestation_info.label}</div>
+                        )}
+                        {h.payload.filename && <div>Evidence file: {h.payload.filename}</div>}
+                        {h.payload.text && (
+                          <div className="text-slate-400">Text: "{String(h.payload.text).slice(0, 220)}"</div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            {claims.some((c) => c.doc_title) && (
+              <div className="space-y-2">
+                <div className="font-semibold uppercase text-slate-400">Linked Evidence Citations</div>
+                {claims
+                  .filter((c) => c.doc_title)
+                  .map((c, idx) => (
+                    <div key={c.id || idx} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-medium text-blue-300">{c.doc_title}</span>
+                        <StatusChip status={c.status} />
+                      </div>
+                      <div className="text-slate-400">
+                        {c.page_or_section}
+                        {c.evidence_date ? ` · Date: ${c.evidence_date}` : ''}
+                        {c.expiry_date ? ` · Expiry: ${c.expiry_date}` : ''}
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            {(detailData?.evidence_history || []).length > 0 && (
+              <div className="space-y-2">
+                <div className="font-semibold uppercase text-slate-400">Source Document Events</div>
+                {detailData.evidence_history.map((eh, idx) => (
+                  <div key={idx} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-0.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-slate-200">{formatLabel(eh.action)}</span>
+                      <span className="text-slate-400">
+                        {eh.created_at ? new Date(eh.created_at).toLocaleString() : '—'}
+                      </span>
+                    </div>
+                    <div className="text-slate-400">
+                      {eh.actor} ({formatLabel(eh.actor_role)})
+                      {eh.payload?.filename ? ` · ${eh.payload.filename}` : ''}
+                      {eh.payload?.version_number ? ` · v${eh.payload.version_number}` : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </Drawer>
 
       {/* Reject Reason Dialog */}
       <ConfirmDialog

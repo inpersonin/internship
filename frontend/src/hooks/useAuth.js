@@ -36,6 +36,21 @@ export function useAuth() {
   }, []);
 
   useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key !== 'proofguard_token' && e.key !== 'proofguard_user') return;
+      const latest = getStoredSession();
+      setToken(latest.token || '');
+      setUser(latest.user || null);
+      if (!latest.token && typeof window !== 'undefined') {
+        clearResourceCache();
+        window.location.hash = '#/login';
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  useEffect(() => {
     if (!token) {
       setChecking(false);
       return;

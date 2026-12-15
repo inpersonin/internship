@@ -1,15 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { useResource } from '../hooks/useResource.js';
+import { invalidateResourceKey, useResource } from '../hooks/useResource.js';
 import {
   Button,
+  EmptyState,
   ErrorPanel,
   ProgressBar,
   StatusChip,
   formatLabel,
 } from '../components/ui.jsx';
 
-export function ImpactPage({ navigate, pushToast }) {
+export function ImpactPage({ navigate, pushToast, onUnsavedSimChange }) {
   const [selectedDocId, setSelectedDocId] = useState('');
   const [versionFile, setVersionFile] = useState(null);
   const [uploadingVersion, setUploadingVersion] = useState(false);
@@ -20,9 +21,15 @@ export function ImpactPage({ navigate, pushToast }) {
   const [simQId, setSimQId] = useState('');
   const [simulating, setSimulating] = useState(false);
   const [simResult, setSimResult] = useState(null);
+  const [simSavedId, setSimSavedId] = useState('');
+  const [savingSim, setSavingSim] = useState(false);
+  const [deletingSimId, setDeletingSimId] = useState('');
 
   const docsRes = useResource('documents', (signal) => apiRequest('/api/documents', { signal }));
   const qRes = useResource('questionnaires', (signal) => apiRequest('/api/questionnaires', { signal }));
+  const savedSimsRes = useResource('impact:simulations', (signal) =>
+    apiRequest('/api/impact/simulations', { signal })
+  );
 
   const versionJobRes = useResource(
     versionJobId ? `job:${versionJobId}` : null,
@@ -32,6 +39,16 @@ export function ImpactPage({ navigate, pushToast }) {
 
   const docs = useMemo(() => (Array.isArray(docsRes.data) ? docsRes.data : []), [docsRes.data]);
   const questionnaires = useMemo(() => (Array.isArray(qRes.data) ? qRes.data : []), [qRes.data]);
+  const savedSims = useMemo(
+    () => (Array.isArray(savedSimsRes.data) ? savedSimsRes.data : []),
+    [savedSimsRes.data]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (onUnsavedSimChange) onUnsavedSimChange(null);
+    };
+  }, [onUnsavedSimChange]);
 
   const activeDocId = selectedDocId || docs[0]?.id || '';
   const job = versionJobRes.data;
@@ -95,10 +112,66 @@ export function ImpactPage({ navigate, pushToast }) {
         },
       });
       setSimResult(res);
+      setSimSavedId('');
+      if (onUnsavedSimChange) {
+        onUnsavedSimChange({
+          hypothetical_change: hypothetical.trim(),
+          questionnaire_doc_id: simQId || null,
+          result: res,
+        });
+      }
     } catch (err) {
       pushToast(err.message || 'Simulation failed.', 'error');
     } finally {
       setSimulating(false);
+    }
+  }
+
+  async function handleSaveSimulation() {
+    if (!simResult) return;
+    setSavingSim(true);
+    try {
+      const saved = await apiRequest('/api/impact/simulations', {
+        method: 'POST',
+        body: {
+          hypothetical_change: hypothetical.trim() || simResult.hypothetical_change || 'What-If Simulation',
+          questionnaire_doc_id: simQId || null,
+          result: simResult,
+        },
+      });
+      setSimSavedId(saved.id);
+      if (onUnsavedSimChange) onUnsavedSimChange(null);
+      invalidateResourceKey('impact:simulations');
+      savedSimsRes.refresh();
+      pushToast('Simulation saved.', 'success');
+    } catch (err) {
+      pushToast(err.message || 'Could not save simulation.', 'error');
+    } finally {
+      setSavingSim(false);
+    }
+  }
+
+  function handleLoadSimulation(s) {
+    setHypothetical(s.hypothetical_change || '');
+    setSimQId(s.questionnaire_doc_id || '');
+    setSimResult(s.result || null);
+    setSimSavedId(s.id);
+    if (onUnsavedSimChange) onUnsavedSimChange(null);
+    pushToast('Loaded saved simulation.', 'info');
+  }
+
+  async function handleDeleteSimulation(simId) {
+    setDeletingSimId(simId);
+    try {
+      await apiRequest(`/api/impact/simulations/${simId}`, { method: 'DELETE' });
+      if (simSavedId === simId) setSimSavedId('');
+      invalidateResourceKey('impact:simulations');
+      savedSimsRes.refresh();
+      pushToast('Saved simulation removed.', 'success');
+    } catch (err) {
+      pushToast(err.message || 'Could not delete simulation.', 'error');
+    } finally {
+      setDeletingSimId('');
     }
   }
 
@@ -258,11 +331,24 @@ export function ImpactPage({ navigate, pushToast }) {
                 <StatusChip status="SIMULATED" />
                 <span className="text-xs text-blue-200">{simResult.notice}</span>
               </div>
-              <div className="flex flex-wrap gap-3 text-xs text-slate-300">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
                 <span>Affected: <strong>{simResult.affected_answers_count}</strong></span>
                 <span>Unaffected: <strong>{simResult.unaffected_answers_count}</strong></span>
                 <span>Approved At Risk: <strong className="text-red-300">{simResult.approved_at_risk_count ?? 0}</strong></span>
                 <span>Evidence Passages: <strong>{simResult.affected_evidence_count ?? 0}</strong></span>
+                {simSavedId ? (
+                  <StatusChip status="APPROVED" label="Saved" />
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={savingSim}
+                    onClick={handleSaveSimulation}
+                  >
+                    Save Simulation
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -324,9 +410,14 @@ export function ImpactPage({ navigate, pushToast }) {
                           <StatusChip status={a.projected_status || 'REVALIDATION_REQUIRED'} />
                           {a.projected_risk && <StatusChip status={a.projected_risk} />}
                         </div>
-                        <Button size="sm" variant="ghost" onClick={() => navigate(`/review/${a.answer_id}`)}>
-                          Open Question →
-                        </Button>
+                        <a
+                          href={`#/review/${a.answer_id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                        >
+                          Open Question ↗
+                        </a>
                       </div>
                     </div>
                   </div>
@@ -336,6 +427,62 @@ export function ImpactPage({ navigate, pushToast }) {
           </div>
         )}
       </form>
+
+      {/* Saved What-If Simulations */}
+      <section className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-semibold text-white">3. Saved What-If Simulations</div>
+            <div className="text-xs text-slate-400">
+              Reopen saved scenarios after navigating across pages or browser tabs.
+            </div>
+          </div>
+          <Button variant="secondary" size="sm" onClick={savedSimsRes.refresh} loading={savedSimsRes.validating}>
+            Refresh
+          </Button>
+        </div>
+
+        {savedSims.length === 0 ? (
+          <EmptyState
+            title="No saved simulations yet"
+            description="Run a simulation above and click Save Simulation, or confirm saving when navigating to another page."
+          />
+        ) : (
+          <div className="space-y-2">
+            {savedSims.map((s) => (
+              <div
+                key={s.id}
+                className={`bg-slate-950 border rounded-lg p-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                  simSavedId === s.id ? 'border-blue-500' : 'border-slate-800'
+                }`}
+              >
+                <div className="space-y-0.5 min-w-0 flex-1">
+                  <div className="font-semibold text-white truncate">{s.hypothetical_change}</div>
+                  <div className="text-slate-400">
+                    Affected: {s.result?.affected_answers_count ?? 0} · Approved at risk:{' '}
+                    {s.result?.approved_at_risk_count ?? 0} · Saved{' '}
+                    {s.created_at ? new Date(s.created_at).toLocaleString() : '—'}
+                  </div>
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <Button type="button" size="sm" variant="secondary" onClick={() => handleLoadSimulation(s)}>
+                    Load
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    loading={deletingSimId === s.id}
+                    onClick={() => handleDeleteSimulation(s.id)}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {docsRes.error && <ErrorPanel message={docsRes.error} onRetry={docsRes.refresh} />}
     </div>

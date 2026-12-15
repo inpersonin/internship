@@ -216,7 +216,20 @@ export function Drawer({ open, onClose, title, children, side = 'left' }) {
   );
 }
 
-export function ConfirmDialog({ open, title, body, confirmLabel = 'Confirm', variant = 'primary', loading, onConfirm, onCancel }) {
+export function ConfirmDialog({
+  open,
+  title,
+  body,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  secondaryLabel,
+  secondaryVariant = 'danger',
+  onSecondary,
+  variant = 'primary',
+  loading,
+  onConfirm,
+  onCancel,
+}) {
   useEffect(() => {
     if (!open || loading) return;
     const onKey = (e) => {
@@ -232,10 +245,15 @@ export function ConfirmDialog({ open, title, body, confirmLabel = 'Confirm', var
       <div role="dialog" aria-modal="true" className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-xl p-5 space-y-4">
         <h3 className="text-base font-semibold text-white">{title}</h3>
         <div className="text-sm text-slate-300">{body}</div>
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" onClick={onCancel} disabled={loading}>
-            Cancel
+            {cancelLabel}
           </Button>
+          {secondaryLabel && onSecondary && (
+            <Button variant={secondaryVariant} onClick={onSecondary} disabled={loading}>
+              {secondaryLabel}
+            </Button>
+          )}
           <Button variant={variant} loading={loading} onClick={onConfirm}>
             {confirmLabel}
           </Button>

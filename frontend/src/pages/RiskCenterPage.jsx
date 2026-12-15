@@ -200,9 +200,14 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                   <Button size="sm" variant="secondary" onClick={() => setSelectedClaimId(c.id)}>
                     Inspect Evidence
                   </Button>
-                  <Button size="sm" variant="ghost" onClick={() => navigate(`#/review/${c.answer_id}`)}>
-                    Open Answer
-                  </Button>
+                  <a
+                    href={`#/review/${c.answer_id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                  >
+                    Open Answer ↗
+                  </a>
                 </div>
               </div>
             ))}
@@ -238,9 +243,14 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                         <Button size="sm" variant="secondary" onClick={() => setSelectedClaimId(c.id)}>
                           Evidence
                         </Button>
-                        <Button size="sm" variant="ghost" onClick={() => navigate(`#/review/${c.answer_id}`)}>
-                          Review
-                        </Button>
+                        <a
+                          href={`#/review/${c.answer_id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                        >
+                          Review ↗
+                        </a>
                       </td>
                     </tr>
                   ))}
@@ -320,9 +330,14 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                       >
                         Create Task
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => navigate(`#/review/${c.answer_id}`)}>
-                        Review
-                      </Button>
+                      <a
+                        href={`#/review/${c.answer_id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                      >
+                        Review ↗
+                      </a>
                     </div>
                   </div>
                 ))}
@@ -385,9 +400,14 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                       {isOpen ? 'Hide Details' : 'Details'}
                     </Button>
                     {targetRoute && (
-                      <Button size="sm" variant="ghost" onClick={() => navigate(targetRoute)}>
-                        Open {formatLabel(a.entity_type)} →
-                      </Button>
+                      <a
+                        href={targetRoute}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                      >
+                        Open {formatLabel(a.entity_type)} ↗
+                      </a>
                     )}
                   </div>
                   {isOpen && (
@@ -445,9 +465,14 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                               {isOpen ? 'Hide' : 'Details'}
                             </Button>
                             {targetRoute && (
-                              <Button size="sm" variant="ghost" onClick={() => navigate(targetRoute)}>
-                                Open →
-                              </Button>
+                              <a
+                                href={targetRoute}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                              >
+                                Open ↗
+                              </a>
                             )}
                           </td>
                         </tr>
@@ -459,9 +484,14 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                                   Change Details · {formatLabel(a.entity_type)} ({a.entity_id})
                                 </span>
                                 {targetRoute && (
-                                  <Button size="sm" variant="ghost" onClick={() => navigate(targetRoute)}>
-                                    Go to {formatLabel(a.entity_type)} →
-                                  </Button>
+                                  <a
+                                    href={targetRoute}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                                  >
+                                    Go to {formatLabel(a.entity_type)} ↗
+                                  </a>
                                 )}
                               </div>
                               {rows.length === 0 ? (

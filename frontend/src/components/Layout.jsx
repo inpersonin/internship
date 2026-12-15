@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Button, Drawer, StatusChip } from './ui.jsx';
+import { toHashHref } from '../hooks/useHashRoute.js';
 
 function NavList({ items, currentPage, counts, onSelect }) {
   return (
@@ -7,27 +8,44 @@ function NavList({ items, currentPage, counts, onSelect }) {
       {items.map((item) => {
         const active = currentPage === item.id;
         const badge = item.badgeKey ? counts?.[item.badgeKey] : 0;
+        const href = toHashHref(item.path);
         return (
-          <button
-            key={item.id}
-            onClick={() => onSelect(item.path)}
-            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 sm:py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer min-h-[44px] sm:min-h-[38px] ${
-              active
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-            }`}
-          >
-            <span className="truncate">{item.label}</span>
-            {badge > 0 && (
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                  active ? 'bg-blue-800 text-white' : 'bg-slate-800 text-amber-300'
-                }`}
-              >
-                {badge}
-              </span>
-            )}
-          </button>
+          <div key={item.id} className="flex items-center gap-1">
+            <a
+              href={href}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onSelect(item.path);
+              }}
+              className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2.5 sm:py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer min-h-[44px] sm:min-h-[38px] ${
+                active
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              <span className="truncate">{item.label}</span>
+              {badge > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                    active ? 'bg-blue-800 text-white' : 'bg-slate-800 text-amber-300'
+                  }`}
+                >
+                  {badge}
+                </span>
+              )}
+            </a>
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={`Open ${item.label} in new tab`}
+              aria-label={`Open ${item.label} in new tab`}
+              className="shrink-0 min-h-[36px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-xs text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+            >
+              ↗
+            </a>
+          </div>
         );
       })}
     </nav>

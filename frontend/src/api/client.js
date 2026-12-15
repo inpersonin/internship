@@ -1,6 +1,6 @@
 /**
- * Authenticated API client: stores Bearer token in memory + sessionStorage,
- * invokes onUnauthorized on 401, and never uses demo role headers.
+ * Authenticated API client: stores Bearer token in memory + localStorage (with
+ * sessionStorage fallback) so opening pages/questions in new tabs stays signed in.
  */
 export const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
@@ -12,9 +12,13 @@ let memoryUser = null;
 let onUnauthorizedCb = null;
 
 try {
-  memoryToken = sessionStorage.getItem(TOKEN_KEY) || '';
-  const rawUser = sessionStorage.getItem(USER_KEY);
+  memoryToken = localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || '';
+  const rawUser = localStorage.getItem(USER_KEY) || sessionStorage.getItem(USER_KEY);
   memoryUser = rawUser ? JSON.parse(rawUser) : null;
+  if (memoryToken && memoryUser && !localStorage.getItem(TOKEN_KEY)) {
+    localStorage.setItem(TOKEN_KEY, memoryToken);
+    localStorage.setItem(USER_KEY, JSON.stringify(memoryUser));
+  }
 } catch {
   memoryToken = '';
   memoryUser = null;
@@ -25,6 +29,15 @@ export function setOnUnauthorized(cb) {
 }
 
 export function getStoredSession() {
+  try {
+    const tok = localStorage.getItem(TOKEN_KEY) || memoryToken;
+    const raw = localStorage.getItem(USER_KEY);
+    const usr = raw ? JSON.parse(raw) : memoryUser;
+    if (tok !== memoryToken) memoryToken = tok;
+    if (usr) memoryUser = usr;
+  } catch {
+    // ignore storage errors
+  }
   return { token: memoryToken, user: memoryUser };
 }
 
@@ -33,9 +46,13 @@ export function saveSession(token, user) {
   memoryUser = user || null;
   try {
     if (token && user) {
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.setItem(USER_KEY, JSON.stringify(user));
       sessionStorage.setItem(TOKEN_KEY, token);
       sessionStorage.setItem(USER_KEY, JSON.stringify(user));
     } else {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(USER_KEY);
       sessionStorage.removeItem(TOKEN_KEY);
       sessionStorage.removeItem(USER_KEY);
     }

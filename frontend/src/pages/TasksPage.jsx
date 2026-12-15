@@ -164,9 +164,14 @@ export function TasksPage({ navigate, pushToast }) {
                 Manage / Resolve
               </Button>
               {t.answer_id && (
-                <Button size="sm" variant="ghost" onClick={() => navigate(`#/review/${t.answer_id}`)}>
-                  Question
-                </Button>
+                <a
+                  href={`#/review/${t.answer_id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                >
+                  Question ↗
+                </a>
               )}
             </div>
           </div>
@@ -210,9 +215,14 @@ export function TasksPage({ navigate, pushToast }) {
                       Assign / Resolve
                     </Button>
                     {t.answer_id && (
-                      <Button size="sm" variant="ghost" onClick={() => navigate(`#/review/${t.answer_id}`)}>
-                        Review
-                      </Button>
+                      <a
+                        href={`#/review/${t.answer_id}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                      >
+                        Review ↗
+                      </a>
                     )}
                   </td>
                 </tr>
@@ -346,13 +356,14 @@ export function TasksPage({ navigate, pushToast }) {
               <div className="bg-emerald-950/50 border border-emerald-800 rounded-lg p-3 space-y-2">
                 <div className="font-semibold text-emerald-200">Resolved & Re-verified</div>
                 {resolveResult.reprocessed_answer_id && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => navigate(`#/review/${resolveResult.reprocessed_answer_id}`)}
+                  <a
+                    href={`#/review/${resolveResult.reprocessed_answer_id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition-colors"
                   >
-                    Inspect Updated Answer
-                  </Button>
+                    Inspect Updated Answer ↗
+                  </a>
                 )}
               </div>
             )}

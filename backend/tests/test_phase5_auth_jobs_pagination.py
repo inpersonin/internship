@@ -471,7 +471,47 @@ class _FakeCursor:
                 self.db.answers[aid]["answer_status"] = params[2]
                 self.db.answers[aid]["risk_level"] = params[3]
         elif s.startswith("INSERT INTO audit_log"):
-            self.db.audit_log.append({"sql": s, "params": params})
+            import json as _json
+            now = datetime.now(timezone.utc)
+            entry = {"sql": s, "params": params, "created_at": now}
+            if "'SIMULATION_SAVED'" in s:
+                org_id, sim_id, actor, actor_role, payload_json = params
+                entry.update({
+                    "org_id": org_id, "entity_type": "simulation", "entity_id": sim_id,
+                    "action": "SIMULATION_SAVED", "actor": actor, "actor_role": actor_role,
+                    "payload": _json.loads(payload_json),
+                })
+                self._results = [{"created_at": now}]
+            elif "'SIMULATION_DELETED'" in s:
+                org_id, sim_id, actor, actor_role = params
+                entry.update({
+                    "org_id": org_id, "entity_type": "simulation", "entity_id": sim_id,
+                    "action": "SIMULATION_DELETED", "actor": actor, "actor_role": actor_role,
+                    "payload": {},
+                })
+            self.db.audit_log.append(entry)
+        elif "FROM audit_log" in s and "entity_type = 'simulation'" in s and "action = 'SIMULATION_SAVED'" in s:
+            org = params[0]
+            deleted_ids = {
+                e.get("entity_id") for e in self.db.audit_log
+                if e.get("org_id") == org and e.get("entity_type") == "simulation" and e.get("action") == "SIMULATION_DELETED"
+            }
+            saved = [
+                {
+                    "id": e["entity_id"],
+                    "actor": e["actor"],
+                    "payload": e["payload"],
+                    "created_at": e["created_at"],
+                }
+                for e in reversed(self.db.audit_log)
+                if e.get("org_id") == org and e.get("entity_type") == "simulation"
+                and e.get("action") == "SIMULATION_SAVED" and e.get("entity_id") not in deleted_ids
+            ]
+            self._results = saved[:25]
+        elif "FROM audit_log" in s and "entity_type = 'answer'" in s:
+            self._results = []
+        elif "FROM audit_log" in s and "entity_type = 'document'" in s:
+            self._results = []
         elif s.startswith("INSERT INTO tasks"):
             tid = str(uuid.uuid4())
             self.db.tasks[tid] = {"id": tid, "org_id": params[0], "status": "OPEN", "title": params[2] if len(params) > 2 else "Task"}
@@ -1437,6 +1477,58 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
         self.assertEqual(aff["projected_risk"], "CRITICAL")
         self.assertIn("Difference vs original", f"Difference vs original: {aff['difference_from_original']}")
         self.assertIn("06 Subprocessor Register", aff["reason"])
+
+    def test_18_simulation_save_list_delete_and_answer_history(self):
+        from app.main import (
+            delete_saved_simulation,
+            get_answer_detail,
+            list_saved_simulations,
+            save_simulation,
+        )
+        from app.models import SaveSimulationRequest
+        from app.security import RequestContext
+
+        admin_ctx = RequestContext(
+            org_id="org-a", user_id="u-adm", user_name="Alice Admin", email="admin@orga.io", role="admin",
+        )
+        rev_ctx = RequestContext(
+            org_id="org-a", user_id="u-rev", user_name="Bob Reviewer", email="rev@orga.io", role="reviewer",
+        )
+        org_b_ctx = RequestContext(
+            org_id="org-b", user_id="u-b", user_name="Carol OrgB", email="admin@orgb.io", role="admin",
+        )
+
+        with patch("app.main.get_conn", side_effect=lambda: self.db):
+            # Reviewer cannot save/list simulations (403)
+            with self.assertRaises(HTTPException) as rev_err:
+                list_saved_simulations(ctx=rev_ctx)
+            self.assertEqual(rev_err.exception.status_code, 403)
+
+            saved = save_simulation(
+                SaveSimulationRequest(
+                    hypothetical_change="Move hosting from Mumbai to Frankfurt",
+                    result={"affected_answers_count": 3, "approved_at_risk_count": 1},
+                ),
+                ctx=admin_ctx,
+            )
+            self.assertEqual(saved["hypothetical_change"], "Move hosting from Mumbai to Frankfurt")
+            self.assertEqual(len(list_saved_simulations(ctx=admin_ctx)), 1)
+            # Org isolation
+            self.assertEqual(len(list_saved_simulations(ctx=org_b_ctx)), 0)
+
+            delete_saved_simulation(saved["id"], ctx=admin_ctx)
+            self.assertEqual(len(list_saved_simulations(ctx=admin_ctx)), 0)
+
+            # Answer detail includes evidence_history key
+            ans_id = str(uuid.uuid4())
+            self.db.answers[ans_id] = {
+                "id": ans_id, "org_id": "org-a", "questionnaire_doc_id": str(uuid.uuid4()),
+                "question_index": 1, "question_text": "Is AES-256 enabled?",
+                "answer_status": "DRAFTED", "risk_level": "LOW",
+            }
+            detail = get_answer_detail(ans_id, ctx=rev_ctx)
+            self.assertIn("evidence_history", detail)
+            self.assertIn("audit_history", detail)
 
 
 if __name__ == "__main__":

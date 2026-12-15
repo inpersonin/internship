@@ -1,9 +1,9 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api/client.js';
 import { useAuth } from './hooks/useAuth.js';
 import { useHashRoute } from './hooks/useHashRoute.js';
-import { useResource } from './hooks/useResource.js';
-import { Skeleton, ToastContainer, WakingBanner, useToast } from './components/ui.jsx';
+import { invalidateResourceKey, useResource } from './hooks/useResource.js';
+import { ConfirmDialog, Skeleton, ToastContainer, WakingBanner, useToast } from './components/ui.jsx';
 import Layout from './components/Layout.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import DashboardPage from './pages/DashboardPage.jsx';
@@ -22,10 +22,69 @@ export default function App() {
   const { route, navigate } = useHashRoute();
   const { toasts, pushToast, dismissToast } = useToast();
   const [health, setHealth] = useState(null);
+  const [unsavedSim, setUnsavedSim] = useState(null);
+  const [pendingNavPath, setPendingNavPath] = useState('');
+  const [savingPromptSim, setSavingPromptSim] = useState(false);
 
   const handleHealthReady = useCallback((res) => {
     setHealth(res);
   }, []);
+
+  useEffect(() => {
+    if (!unsavedSim) return;
+    const onBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [unsavedSim]);
+
+  const guardedNavigate = useCallback(
+    (target) => {
+      const normalized = (target || '').replace(/^#/, '');
+      const nextPage = normalized.split('?')[0].split('/').filter(Boolean)[0] || 'dashboard';
+      if (route.page === 'impact' && unsavedSim && nextPage !== 'impact') {
+        setPendingNavPath(target);
+        return;
+      }
+      navigate(target);
+    },
+    [route.page, unsavedSim, navigate]
+  );
+
+  async function handleSaveAndLeaveSim() {
+    if (!unsavedSim) {
+      const dest = pendingNavPath;
+      setPendingNavPath('');
+      if (dest) navigate(dest);
+      return;
+    }
+    setSavingPromptSim(true);
+    try {
+      await apiRequest('/api/impact/simulations', {
+        method: 'POST',
+        body: unsavedSim,
+      });
+      invalidateResourceKey('impact:simulations');
+      setUnsavedSim(null);
+      const dest = pendingNavPath;
+      setPendingNavPath('');
+      pushToast('Simulation saved.', 'success');
+      if (dest) navigate(dest);
+    } catch (err) {
+      pushToast(err.message || 'Could not save simulation.', 'error');
+    } finally {
+      setSavingPromptSim(false);
+    }
+  }
+
+  function handleDiscardAndLeaveSim() {
+    const dest = pendingNavPath;
+    setUnsavedSim(null);
+    setPendingNavPath('');
+    if (dest) navigate(dest);
+  }
 
   const summaryRes = useResource(
     user ? `summary:${user.org_id}` : null,
@@ -60,23 +119,29 @@ export default function App() {
     switch (activePage) {
       case 'review':
         return (
-          <ReviewerPage user={user} route={route} navigate={navigate} pushToast={pushToast} />
+          <ReviewerPage user={user} route={route} navigate={guardedNavigate} pushToast={pushToast} />
         );
       case 'knowledge':
         return <KnowledgePage pushToast={pushToast} />;
       case 'questionnaires':
-        return <QuestionnairesPage navigate={navigate} pushToast={pushToast} />;
+        return <QuestionnairesPage navigate={guardedNavigate} pushToast={pushToast} />;
       case 'risk':
-        return <RiskCenterPage user={user} navigate={navigate} pushToast={pushToast} />;
+        return <RiskCenterPage user={user} navigate={guardedNavigate} pushToast={pushToast} />;
       case 'impact':
-        return <ImpactPage navigate={navigate} pushToast={pushToast} />;
+        return (
+          <ImpactPage
+            navigate={guardedNavigate}
+            pushToast={pushToast}
+            onUnsavedSimChange={setUnsavedSim}
+          />
+        );
       case 'tasks':
-        return <TasksPage navigate={navigate} pushToast={pushToast} />;
+        return <TasksPage navigate={guardedNavigate} pushToast={pushToast} />;
       case 'users':
         return <UsersPage user={user} pushToast={pushToast} />;
       case 'dashboard':
       default:
-        return <DashboardPage user={user} navigate={navigate} pushToast={pushToast} />;
+        return <DashboardPage user={user} navigate={guardedNavigate} pushToast={pushToast} />;
     }
   }
 
@@ -86,13 +151,31 @@ export default function App() {
       <Layout
         user={user}
         route={route}
-        navigate={navigate}
+        navigate={guardedNavigate}
         summary={summaryRes.data}
         health={health}
         onLogout={logout}
       >
         {renderPage()}
       </Layout>
+      <ConfirmDialog
+        open={Boolean(pendingNavPath)}
+        title="Save simulation before leaving?"
+        cancelLabel="Stay"
+        secondaryLabel="Discard & Leave"
+        secondaryVariant="danger"
+        onSecondary={handleDiscardAndLeaveSim}
+        confirmLabel="Yes, Save Simulation"
+        variant="primary"
+        loading={savingPromptSim}
+        onCancel={() => setPendingNavPath('')}
+        onConfirm={handleSaveAndLeaveSim}
+        body={
+          unsavedSim
+            ? `You ran "${unsavedSim.hypothetical_change}". Save this What-If Simulation so you can revisit it when returning to Change Impact?`
+            : 'Save this What-If Simulation before leaving?'
+        }
+      />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </>
   );

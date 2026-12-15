@@ -15,6 +15,18 @@ function parseHash(rawHash) {
   };
 }
 
+export function toHashHref(target) {
+  if (!target) return '#/dashboard';
+  const cleaned = target.startsWith('#') ? target.slice(1) : target;
+  return `#${cleaned.startsWith('/') ? cleaned : `/${cleaned}`}`;
+}
+
+export function openInNewTab(target) {
+  const hash = toHashHref(target);
+  const url = `${window.location.origin}${window.location.pathname}${window.location.search}${hash}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
 export function useHashRoute() {
   const [route, setRoute] = useState(() => parseHash(window.location.hash));
 
