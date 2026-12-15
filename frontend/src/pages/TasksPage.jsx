@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { useResource } from '../hooks/useResource.js';
+import { prefetchResource, useResource } from '../hooks/useResource.js';
 import {
   Button,
   Drawer,
@@ -11,7 +11,7 @@ import {
   formatLabel,
 } from '../components/ui.jsx';
 
-export function TasksPage({ navigate, pushToast }) {
+export function TasksPage({ user, navigate, pushToast }) {
   const [statusFilter, setStatusFilter] = useState('OPEN');
   const [editingTask, setEditingTask] = useState(null);
   const [editForm, setEditForm] = useState({
@@ -168,9 +168,16 @@ export function TasksPage({ navigate, pushToast }) {
                   href={`#/review/${t.answer_id}`}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onMouseEnter={() => {
+                    if (user?.org_id) {
+                      prefetchResource(`answer-detail:${user.org_id}:${t.answer_id}`, () =>
+                        apiRequest(`/api/answers/${t.answer_id}`)
+                      );
+                    }
+                  }}
                   className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                 >
-                  Question ↗
+                  Question
                 </a>
               )}
             </div>
@@ -219,9 +226,16 @@ export function TasksPage({ navigate, pushToast }) {
                         href={`#/review/${t.answer_id}`}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onMouseEnter={() => {
+                          if (user?.org_id) {
+                            prefetchResource(`answer-detail:${user.org_id}:${t.answer_id}`, () =>
+                              apiRequest(`/api/answers/${t.answer_id}`)
+                            );
+                          }
+                        }}
                         className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                       >
-                        Review ↗
+                        Review
                       </a>
                     )}
                   </td>
@@ -362,7 +376,7 @@ export function TasksPage({ navigate, pushToast }) {
                     rel="noopener noreferrer"
                     className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition-colors"
                   >
-                    Inspect Updated Answer ↗
+                    Inspect Updated Answer
                   </a>
                 )}
               </div>

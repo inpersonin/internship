@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { invalidateResourceKey, useResource } from '../hooks/useResource.js';
+import { invalidateResourceKey, prefetchResource, useResource } from '../hooks/useResource.js';
 import {
   Button,
   EmptyState,
@@ -10,7 +10,7 @@ import {
   formatLabel,
 } from '../components/ui.jsx';
 
-export function ImpactPage({ navigate, pushToast, onUnsavedSimChange }) {
+export function ImpactPage({ user, navigate, pushToast, onUnsavedSimChange }) {
   const [selectedDocId, setSelectedDocId] = useState('');
   const [versionFile, setVersionFile] = useState(null);
   const [uploadingVersion, setUploadingVersion] = useState(false);
@@ -414,9 +414,16 @@ export function ImpactPage({ navigate, pushToast, onUnsavedSimChange }) {
                           href={`#/review/${a.answer_id}`}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onMouseEnter={() => {
+                            if (user?.org_id && a.answer_id) {
+                              prefetchResource(`answer-detail:${user.org_id}:${a.answer_id}`, () =>
+                                apiRequest(`/api/answers/${a.answer_id}`)
+                              );
+                            }
+                          }}
                           className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                         >
-                          Open Question ↗
+                          Open Question
                         </a>
                       </div>
                     </div>

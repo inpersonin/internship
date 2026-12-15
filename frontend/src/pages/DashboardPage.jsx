@@ -122,7 +122,7 @@ export default function DashboardPage({ user, navigate, pushToast }) {
             rel="noopener noreferrer"
             className="min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium inline-flex items-center justify-center gap-2 transition-colors bg-blue-600 hover:bg-blue-500 text-white"
           >
-            Open Review Queue ↗
+            Open Review Queue
           </a>
         </div>
       </div>
@@ -149,7 +149,7 @@ export default function DashboardPage({ user, navigate, pushToast }) {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-white">
-                    {item.label}{openNew ? ' ↗' : ''}
+                    {item.label}
                   </span>
                   <StatusChip status={item.count > 0 ? item.tone : 'CURRENT'} label={`${item.count}`} />
                 </div>

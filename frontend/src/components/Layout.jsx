@@ -1,8 +1,45 @@
 import React, { useState } from 'react';
+import { apiRequest } from '../api/client.js';
+import { prefetchResource } from '../hooks/useResource.js';
 import { Button, Drawer, StatusChip } from './ui.jsx';
 import { toHashHref } from '../hooks/useHashRoute.js';
 
-function NavList({ items, currentPage, counts, onSelect }) {
+function prefetchRoute(id, orgId) {
+  switch (id) {
+    case 'dashboard':
+      prefetchResource(`dashboard:${orgId}`, () => apiRequest('/api/dashboard'));
+      break;
+    case 'review':
+      prefetchResource(`questionnaires:${orgId}`, () => apiRequest('/api/questionnaires'));
+      break;
+    case 'knowledge':
+      prefetchResource('documents', () => apiRequest('/api/documents'));
+      break;
+    case 'questionnaires':
+      prefetchResource('questionnaires', () => apiRequest('/api/questionnaires'));
+      break;
+    case 'risk':
+      prefetchResource('/api/claims?limit=25&offset=0', () =>
+        apiRequest('/api/claims?limit=25&offset=0')
+      );
+      break;
+    case 'impact':
+      prefetchResource('impact:simulations', () => apiRequest('/api/impact/simulations'));
+      break;
+    case 'tasks':
+      prefetchResource('/api/tasks?limit=50&offset=0&status=OPEN', () =>
+        apiRequest('/api/tasks?limit=50&offset=0&status=OPEN')
+      );
+      break;
+    case 'users':
+      prefetchResource('users', () => apiRequest('/api/users'));
+      break;
+    default:
+      break;
+  }
+}
+
+function NavList({ items, currentPage, counts, orgId, onSelect }) {
   return (
     <nav className="space-y-1" aria-label="Main navigation">
       {items.map((item) => {
@@ -10,42 +47,32 @@ function NavList({ items, currentPage, counts, onSelect }) {
         const badge = item.badgeKey ? counts?.[item.badgeKey] : 0;
         const href = toHashHref(item.path);
         return (
-          <div key={item.id} className="flex items-center gap-1">
-            <a
-              href={href}
-              onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                e.preventDefault();
-                onSelect(item.path);
-              }}
-              className={`flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-2.5 sm:py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer min-h-[44px] sm:min-h-[38px] ${
-                active
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
-            >
-              <span className="truncate">{item.label}</span>
-              {badge > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                    active ? 'bg-blue-800 text-white' : 'bg-slate-800 text-amber-300'
-                  }`}
-                >
-                  {badge}
-                </span>
-              )}
-            </a>
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={`Open ${item.label} in new tab`}
-              aria-label={`Open ${item.label} in new tab`}
-              className="shrink-0 min-h-[36px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-xs text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-            >
-              ↗
-            </a>
-          </div>
+          <a
+            key={item.id}
+            href={href}
+            onMouseEnter={() => prefetchRoute(item.id, orgId)}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              onSelect(item.path);
+            }}
+            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 sm:py-2 rounded-lg text-sm font-medium transition-colors cursor-pointer min-h-[44px] sm:min-h-[38px] ${
+              active
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <span className="truncate">{item.label}</span>
+            {badge > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[11px] font-semibold ${
+                  active ? 'bg-blue-800 text-white' : 'bg-slate-800 text-amber-300'
+                }`}
+              >
+                {badge}
+              </span>
+            )}
+          </a>
         );
       })}
     </nav>
@@ -143,6 +170,7 @@ export default function Layout({
             items={navItems}
             currentPage={route.page}
             counts={counts}
+            orgId={user?.org_id}
             onSelect={(p) => {
               navigate(p);
               setDrawerOpen(false);
@@ -168,6 +196,7 @@ export default function Layout({
             items={navItems}
             currentPage={route.page}
             counts={counts}
+            orgId={user?.org_id}
             onSelect={navigate}
           />
         </div>

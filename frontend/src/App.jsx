@@ -130,13 +130,14 @@ export default function App() {
       case 'impact':
         return (
           <ImpactPage
+            user={user}
             navigate={guardedNavigate}
             pushToast={pushToast}
             onUnsavedSimChange={setUnsavedSim}
           />
         );
       case 'tasks':
-        return <TasksPage navigate={guardedNavigate} pushToast={pushToast} />;
+        return <TasksPage user={user} navigate={guardedNavigate} pushToast={pushToast} />;
       case 'users':
         return <UsersPage user={user} pushToast={pushToast} />;
       case 'dashboard':

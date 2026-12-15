@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { useResource } from '../hooks/useResource.js';
+import { prefetchResource, useResource } from '../hooks/useResource.js';
+import { toHashHref } from '../hooks/useHashRoute.js';
 import {
   Button,
   Drawer,
@@ -204,9 +205,16 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                     href={`#/review/${c.answer_id}`}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onMouseEnter={() => {
+                      if (user?.org_id && c.answer_id) {
+                        prefetchResource(`answer-detail:${user.org_id}:${c.answer_id}`, () =>
+                          apiRequest(`/api/answers/${c.answer_id}`)
+                        );
+                      }
+                    }}
                     className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                   >
-                    Open Answer ↗
+                    Open Answer
                   </a>
                 </div>
               </div>
@@ -247,9 +255,16 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                           href={`#/review/${c.answer_id}`}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onMouseEnter={() => {
+                            if (user?.org_id && c.answer_id) {
+                              prefetchResource(`answer-detail:${user.org_id}:${c.answer_id}`, () =>
+                                apiRequest(`/api/answers/${c.answer_id}`)
+                              );
+                            }
+                          }}
                           className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                         >
-                          Review ↗
+                          Review
                         </a>
                       </td>
                     </tr>
@@ -334,9 +349,16 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                         href={`#/review/${c.answer_id}`}
                         target="_blank"
                         rel="noopener noreferrer"
+                        onMouseEnter={() => {
+                          if (user?.org_id && c.answer_id) {
+                            prefetchResource(`answer-detail:${user.org_id}:${c.answer_id}`, () =>
+                              apiRequest(`/api/answers/${c.answer_id}`)
+                            );
+                          }
+                        }}
                         className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                       >
-                        Review ↗
+                        Review
                       </a>
                     </div>
                   </div>
@@ -401,12 +423,12 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                     </Button>
                     {targetRoute && (
                       <a
-                        href={targetRoute}
+                        href={toHashHref(targetRoute)}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                       >
-                        Open {formatLabel(a.entity_type)} ↗
+                        Open {formatLabel(a.entity_type)}
                       </a>
                     )}
                   </div>
@@ -466,12 +488,12 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                             </Button>
                             {targetRoute && (
                               <a
-                                href={targetRoute}
+                                href={toHashHref(targetRoute)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                               >
-                                Open ↗
+                                Open
                               </a>
                             )}
                           </td>
@@ -485,12 +507,12 @@ export function RiskCenterPage({ user, navigate, pushToast }) {
                                 </span>
                                 {targetRoute && (
                                   <a
-                                    href={targetRoute}
+                                    href={toHashHref(targetRoute)}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
                                   >
-                                    Go to {formatLabel(a.entity_type)} ↗
+                                    Go to {formatLabel(a.entity_type)}
                                   </a>
                                 )}
                               </div>

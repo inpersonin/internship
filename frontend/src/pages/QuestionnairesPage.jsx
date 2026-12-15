@@ -379,7 +379,7 @@ export function QuestionnairesPage({ navigate, pushToast }) {
               rel="noopener noreferrer"
               className="min-h-[44px] sm:min-h-[38px] px-4 py-2 text-sm rounded-lg font-medium inline-flex items-center justify-center gap-2 transition-colors bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700"
             >
-              Open Review Queue ↗
+              Open Review Queue
             </a>
             <Button
               variant="success"

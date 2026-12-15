@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { invalidateResourceKey, useResource } from '../hooks/useResource.js';
+import { invalidateResourceKey, prefetchResource, useResource } from '../hooks/useResource.js';
 import {
   Button,
   ConfirmDialog,
@@ -85,7 +85,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  const { data: qList } = useResource(
+  const { data: qList, loading: qLoading } = useResource(
     `questionnaires:${user?.org_id}`,
     (signal) => apiRequest('/api/questionnaires', { signal })
   );
@@ -120,8 +120,9 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
     (onlyAttested ? 1 : 0) +
     (onlyEdited ? 1 : 0);
 
-  const listKey = selectedQId
-    ? `answers:${user?.org_id}:${selectedQId}:${filter}:${riskFilter}:${auditorFilter}:${sheetFilter}:${onlyCommitments}:${onlyAttested}:${onlyEdited}:${search}:${offset}`
+  const effectiveQId = selectedQId || qList?.[0]?.id || '';
+  const listKey = effectiveQId
+    ? `answers:${user?.org_id}:${effectiveQId}:${filter}:${riskFilter}:${auditorFilter}:${sheetFilter}:${onlyCommitments}:${onlyAttested}:${onlyEdited}:${search}:${offset}`
     : '';
   const {
     data: listData,
@@ -142,12 +143,21 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
       if (onlyAttested) qs.set('attested_only', 'true');
       if (onlyEdited) qs.set('has_edit', 'true');
       if (search) qs.set('search', search);
-      return apiRequest(`/api/questionnaires/${selectedQId}/answers?${qs.toString()}`, { signal });
+      return apiRequest(`/api/questionnaires/${effectiveQId}/answers?${qs.toString()}`, { signal });
     },
-    { enabled: Boolean(selectedQId) }
+    { enabled: Boolean(effectiveQId) }
   );
 
-  const items = listData?.items || [];
+  const items = useMemo(() => listData?.items || [], [listData]);
+
+  useEffect(() => {
+    if (!user?.org_id || items.length === 0) return;
+    items.slice(0, 3).forEach((it) => {
+      prefetchResource(`answer-detail:${user.org_id}:${it.id}`, () =>
+        apiRequest(`/api/answers/${it.id}`)
+      );
+    });
+  }, [user?.org_id, items]);
 
   const {
     data: detailData,
@@ -652,7 +662,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
           <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
             <select
               aria-label="Active questionnaire"
-              value={selectedQId}
+              value={effectiveQId}
               onChange={(e) => {
                 setSelectedQId(e.target.value);
                 setOffset(0);
@@ -660,11 +670,15 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
               }}
               className="min-h-[44px] sm:min-h-[36px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm max-w-full"
             >
-              {(qList || []).map((q) => (
-                <option key={q.id} value={q.id}>
-                  {q.title} ({q.total_questions} Qs)
-                </option>
-              ))}
+              {(qList || []).length === 0 ? (
+                <option value="">Loading questionnaires...</option>
+              ) : (
+                (qList || []).map((q) => (
+                  <option key={q.id} value={q.id}>
+                    {q.title} ({q.total_questions} Qs)
+                  </option>
+                ))
+              )}
             </select>
             <input
               type="search"
@@ -856,7 +870,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Left Queue */}
         <div className={`lg:col-span-5 space-y-2.5 ${showMobileDetail ? 'hidden lg:block' : 'block'}`}>
-          {listLoading && !listData ? (
+          {((!effectiveQId && (qLoading || !qList)) || (listLoading && !listData)) ? (
             <Skeleton rows={6} />
           ) : items.length === 0 ? (
             <EmptyState
@@ -868,6 +882,11 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
               {items.map((item) => (
                 <button
                   key={item.id}
+                  onMouseEnter={() => {
+                    prefetchResource(`answer-detail:${user?.org_id}:${item.id}`, () =>
+                      apiRequest(`/api/answers/${item.id}`)
+                    );
+                  }}
                   onClick={() => selectAnswer(item.id)}
                   className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
                     selectedId === item.id
@@ -917,16 +936,43 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
 
         {/* Right Detail Pane */}
         <div className={`lg:col-span-7 ${showMobileDetail ? 'block' : 'hidden lg:block'}`}>
-          {!selectedId ? (
-            <EmptyState
-              title="Select a question from the queue"
-              description="Inspect claim-level evidence, risk explanations, commitment flags, and approve or edit answers. Press ? for keyboard shortcuts."
-            />
-          ) : !activeAns && (detailLoading || !detailError) ? (
-            <Skeleton rows={5} />
-          ) : detailError && !activeAns ? (
-            <ErrorPanel message={detailError} onRetry={refreshDetail} />
-          ) : activeAns ? (
+          {(() => {
+            const previewItem = selectedId ? items.find((x) => x.id === selectedId) : null;
+            if (!selectedId) {
+              return (
+                <EmptyState
+                  title="Select a question from the queue"
+                  description="Inspect claim-level evidence, risk explanations, commitment flags, and approve or edit answers. Press ? for keyboard shortcuts."
+                />
+              );
+            }
+            if (!activeAns && detailError) {
+              return <ErrorPanel message={detailError} onRetry={refreshDetail} />;
+            }
+            if (!activeAns && previewItem) {
+              return (
+                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-slate-400">
+                      Q{previewItem.question_index} · {previewItem.sheet_name} Row {previewItem.row_index}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusChip status={previewItem.answer_status} />
+                      <StatusChip status={previewItem.risk_level} />
+                      {previewItem.validity_status && <StatusChip status={previewItem.validity_status} />}
+                    </div>
+                  </div>
+                  <h3 className="text-base font-semibold text-white">{previewItem.question_text}</h3>
+                  <Skeleton rows={4} />
+                </div>
+              );
+            }
+            if (!activeAns && (detailLoading || !detailError)) {
+              return <Skeleton rows={5} />;
+            }
+            return null;
+          })()}
+          {activeAns ? (
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 sm:p-5 space-y-5">
               <div className="flex items-center justify-between gap-2 lg:hidden">
                 <Button size="sm" variant="secondary" onClick={() => selectAnswer('')}>
@@ -950,15 +996,6 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                     >
                       History ({Math.max(1, (detailData?.audit_history?.length || 0) + (detailData?.approvals?.length || 0) + (detailData?.task_history?.length || 0) + (detailData?.evidence_history?.length || 0))})
                     </Button>
-                    <a
-                      href={`#/review/${activeAns.id}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title="Open this question in a new tab"
-                      className="min-h-[32px] px-2 inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition-colors"
-                    >
-                      ↗
-                    </a>
                   </div>
                 </div>
                 <h3 className="text-base font-semibold text-white">{activeAns.question_text}</h3>
