@@ -18,6 +18,7 @@ from app.auth import (
     get_client_ip,
     hash_password,
     invalidate_user_cache,
+    is_demo_email,
     is_login_rate_limited,
     record_login_failure,
     run_dummy_scrypt,
@@ -89,6 +90,7 @@ app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,
+    allow_origin_regex=settings.ALLOWED_ORIGIN_REGEX or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -230,6 +232,13 @@ def create_user(
     pw_hash = hash_password(body.password)
     with get_conn() as conn:
         with conn.cursor() as cur:
+            if ctx.org_id == "demo":
+                cur.execute("SELECT COUNT(*) AS cnt FROM users WHERE org_id = 'demo'")
+                if int(cur.fetchone()["cnt"]) >= settings.DEMO_MAX_USERS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Demo workspace user limit reached (max {settings.DEMO_MAX_USERS}). Delete a custom user or reset demo data.",
+                    )
             cur.execute("SELECT id FROM users WHERE LOWER(email) = %s", (email,))
             if cur.fetchone():
                 raise HTTPException(status_code=409, detail="An account with this email already exists.")
@@ -257,7 +266,7 @@ def update_user(
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT id::text AS id, org_id, role, is_active FROM users WHERE id = %s AND org_id = %s FOR UPDATE",
+                "SELECT id::text AS id, org_id, email, role, is_active FROM users WHERE id = %s AND org_id = %s FOR UPDATE",
                 (user_id, ctx.org_id),
             )
             target = cur.fetchone()
@@ -266,6 +275,11 @@ def update_user(
 
             next_active = target["is_active"] if body.is_active is None else body.is_active
             next_role = target["role"] if body.role is None else body.role
+            if ctx.org_id == "demo" and is_demo_email(target.get("email", "")) and (not next_active or next_role != target["role"]):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Seeded demo accounts cannot be deactivated or demoted.",
+                )
             if target["role"] == "admin" and target["is_active"] and (not next_active or next_role != "admin"):
                 cur.execute(
                     """
@@ -325,6 +339,12 @@ def delete_user(
             target = cur.fetchone()
             if not target:
                 raise HTTPException(status_code=404, detail="User not found.")
+
+            if ctx.org_id == "demo" and is_demo_email(target.get("email", "")):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Seeded demo accounts cannot be deleted.",
+                )
 
             if target["role"] == "admin" and target["is_active"]:
                 cur.execute(
@@ -669,6 +689,13 @@ async def upload_knowledge_document(
     safe_name, content, file_hash = await read_and_validate_upload(
         file, settings.ALLOWED_KB_EXTENSIONS
     )
+    if ctx.org_id == "demo":
+        max_demo_bytes = settings.DEMO_MAX_UPLOAD_MB * 1024 * 1024
+        if len(content) > max_demo_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Demo workspace uploads are capped at {settings.DEMO_MAX_UPLOAD_MB} MB.",
+            )
 
     doc_id = str(uuid.uuid4())
     version_id = str(uuid.uuid4())
@@ -681,6 +708,15 @@ async def upload_knowledge_document(
 
     with get_conn() as conn:
         with conn.cursor() as cur:
+            if ctx.org_id == "demo":
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM documents WHERE org_id = 'demo' AND doc_kind = 'knowledge_base'"
+                )
+                if int(cur.fetchone()["cnt"]) >= settings.DEMO_MAX_KB_DOCS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Demo workspace KB document limit reached (max {settings.DEMO_MAX_KB_DOCS}). Use Reset demo data to restore defaults.",
+                    )
             cur.execute(
                 "SELECT COUNT(*) AS cnt FROM documents WHERE org_id = %s AND doc_kind = 'knowledge_base' AND filename = %s",
                 (ctx.org_id, safe_name),
@@ -743,6 +779,13 @@ async def upload_new_document_version(
     safe_name, content, file_hash = await read_and_validate_upload(
         file, settings.ALLOWED_KB_EXTENSIONS
     )
+    if ctx.org_id == "demo":
+        max_demo_bytes = settings.DEMO_MAX_UPLOAD_MB * 1024 * 1024
+        if len(content) > max_demo_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Demo workspace uploads are capped at {settings.DEMO_MAX_UPLOAD_MB} MB.",
+            )
 
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -1078,6 +1121,23 @@ async def upload_questionnaire(
     safe_name, content, file_hash = await read_and_validate_upload(
         file, settings.ALLOWED_QUESTIONNAIRE_EXTENSIONS
     )
+    if ctx.org_id == "demo":
+        max_demo_bytes = settings.DEMO_MAX_UPLOAD_MB * 1024 * 1024
+        if len(content) > max_demo_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Demo workspace questionnaire uploads are capped at {settings.DEMO_MAX_UPLOAD_MB} MB.",
+            )
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM documents WHERE org_id = 'demo' AND doc_kind = 'questionnaire'"
+                )
+                if int(cur.fetchone()["cnt"]) >= settings.DEMO_MAX_QUESTIONNAIRES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Demo workspace questionnaire limit reached (max {settings.DEMO_MAX_QUESTIONNAIRES}). Use Reset demo data to restore defaults.",
+                    )
 
     doc_id = str(uuid.uuid4())
     version_id = str(uuid.uuid4())
@@ -1158,6 +1218,32 @@ def run_questionnaire_pipeline(
     ctx: RequestContext = Depends(get_request_context),
 ) -> dict:
     require_admin(ctx)
+    if ctx.org_id == "demo":
+        with get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        COUNT(*) FILTER (WHERE started_at >= NOW() - INTERVAL '24 hours') AS daily_runs,
+                        EXTRACT(EPOCH FROM (NOW() - MAX(started_at))) AS since_last_sec
+                    FROM jobs
+                    WHERE org_id = 'demo' AND kind = 'run_questionnaire'
+                    """
+                )
+                lim_row = cur.fetchone() or {}
+                daily_runs = int(lim_row.get("daily_runs") or 0)
+                since_last = lim_row.get("since_last_sec")
+                if since_last is not None and float(since_last) < settings.DEMO_RUN_COOLDOWN_SECONDS:
+                    wait_s = max(1, int(settings.DEMO_RUN_COOLDOWN_SECONDS - float(since_last)))
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Demo workspace run cooldown active ({wait_s}s remaining) to protect shared LLM quota.",
+                    )
+                if daily_runs >= settings.DEMO_DAILY_RUN_CAP:
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Daily demo pipeline run limit reached ({settings.DEMO_DAILY_RUN_CAP}/day). Reviewer edits and Reset demo data remain available.",
+                    )
     job = enqueue_questionnaire_job(
         org_id=ctx.org_id,
         doc_id=doc_id,
@@ -2006,6 +2092,13 @@ async def resolve_task_with_evidence(
     safe_name, content, file_hash = await read_and_validate_upload(
         file, settings.ALLOWED_KB_EXTENSIONS
     )
+    if ctx.org_id == "demo":
+        max_demo_bytes = settings.DEMO_MAX_UPLOAD_MB * 1024 * 1024
+        if len(content) > max_demo_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Demo workspace uploads are capped at {settings.DEMO_MAX_UPLOAD_MB} MB.",
+            )
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(

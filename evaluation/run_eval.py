@@ -126,10 +126,19 @@ def verify_excel_format_preservation() -> bool:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true", help="Use live configured LLM_PROVIDER / AUDITOR_BACKEND")
+    parser.add_argument(
+        "--embedding-backend",
+        default=os.getenv("EMBEDDING_BACKEND", ""),
+        help="sentence_transformers (real BAAI/bge-small-en-v1.5) or hash_test",
+    )
     args = parser.parse_args()
 
+    if args.embedding_backend:
+        os.environ["EMBEDDING_BACKEND"] = args.embedding_backend
+    elif not args.live:
+        os.environ.setdefault("EMBEDDING_BACKEND", "hash_test")
+
     if not args.live:
-        os.environ["EMBEDDING_BACKEND"] = "hash_test"
         os.environ["LLM_PROVIDER"] = "mock"
         os.environ["AUDITOR_BACKEND"] = "mock"
 
@@ -236,8 +245,11 @@ def main() -> None:
     fpr = round(pg_clean_false_positives / max(1, total_clean_answerable), 3)
     excel_preserved = verify_excel_format_preservation()
 
+    emb_backend = os.environ.get("EMBEDDING_BACKEND", "sentence_transformers")
     summary = {
         "mode": "live" if args.live else "deterministic_mock",
+        "embedding_backend": emb_backend,
+        "embedding_model": "BAAI/bge-small-en-v1.5" if emb_backend != "hash_test" else "hash_test_384d",
         "total_questions": len(labels),
         "baseline_plain_rag": {
             "unanswerables_flagged": f"{base_unans}/{total_unanswerable}",

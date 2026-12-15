@@ -208,6 +208,7 @@ def _judge_textual_support(
         return "CONTRADICTS", contradiction
 
     # 2. If live LLM is configured, ask it strictly for textual support (never expiry/scope)
+    llm_fallback = False
     if llm_client is not None and llm_client.provider != "mock":
         sys_p = load_prompt("verify_claim")
         user_p = f"CLAIM: {claim_text}\n\n{wrap_untrusted_evidence([best_passage])}"
@@ -221,7 +222,7 @@ def _judge_textual_support(
                 return sup, parsed.get("rationale", "Judged by LLM against retrieved passage.")
         except Exception:
             # Fall back to deterministic grounded lexical check on free-tier 429/timeout or non-JSON
-            pass
+            llm_fallback = True
 
     # 3. Deterministic lexical support check (used by mock LLM and as fallback)
     c_terms = {
@@ -229,18 +230,19 @@ def _judge_textual_support(
         for w in re.findall(r"[a-z0-9.-]{3,}", claim_text.lower())
         if w not in {"the", "and", "for", "with", "that", "are", "from", "our", "clouddesk", "have", "has", "all"}
     }
+    fb_note = " [deterministic fallback]" if llm_fallback else ""
     if len(c_terms) < 2:
-        return "UNSUPPORTED", "Assertion is too brief or lacks verifiable factual specifics."
+        return "UNSUPPORTED", f"Assertion is too brief or lacks verifiable factual specifics.{fb_note}"
 
     combined = f"{best_passage.get('page_or_section', '')} {p_text}".lower()
     matched = [t for t in c_terms if t in combined]
     ratio = len(matched) / len(c_terms)
 
     if ratio >= 0.55 and best_passage.get("similarity_score", 0.0) >= 0.16:
-        return "SUPPORTS", f"Passage text supports claim ({len(matched)}/{len(c_terms)} key terms grounded)."
+        return "SUPPORTS", f"Passage text supports claim ({len(matched)}/{len(c_terms)} key terms grounded).{fb_note}"
     if ratio >= 0.30 and best_passage.get("similarity_score", 0.0) >= 0.12:
-        return "PARTIAL", f"Passage partially supports claim ({len(matched)}/{len(c_terms)} key terms matched); human verification needed."
-    return "UNSUPPORTED", "No retrieved passage provides sufficient factual support for this claim."
+        return "PARTIAL", f"Passage partially supports claim ({len(matched)}/{len(c_terms)} key terms matched); human verification needed.{fb_note}"
+    return "UNSUPPORTED", f"No retrieved passage provides sufficient factual support for this claim.{fb_note}"
 
 
 def verify_answer_claims(

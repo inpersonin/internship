@@ -228,7 +228,7 @@ def audit_answer(
                 base_result["severity"] = parsed["severity"]
         except Exception:
             # Keep deterministic adversarial audit intact if live model call fails or returns non-JSON
-            pass
+            base_result["fallback"] = True
 
     base_result["auditor_backend"] = backend
     base_result["auditor_model"] = model_used

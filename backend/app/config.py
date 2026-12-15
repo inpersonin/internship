@@ -62,8 +62,20 @@ class Settings:
             "http://localhost:5173,http://127.0.0.1:5173,https://inpersonin.github.io",
         )
     )
+    ALLOWED_ORIGIN_REGEX: str = os.getenv(
+        "ALLOWED_ORIGIN_REGEX",
+        r"^https://.*\.vercel\.app$",
+    )
     UPLOAD_DIR: Path = Path(os.getenv("UPLOAD_DIR", "./storage/uploads")).resolve()
     MAX_UPLOAD_MB: int = int(os.getenv("MAX_UPLOAD_MB", "15"))
+
+    # Demo workspace guardrails to protect free-tier quota & Space storage
+    DEMO_MAX_UPLOAD_MB: int = int(os.getenv("DEMO_MAX_UPLOAD_MB", "2"))
+    DEMO_MAX_KB_DOCS: int = int(os.getenv("DEMO_MAX_KB_DOCS", "20"))
+    DEMO_MAX_QUESTIONNAIRES: int = int(os.getenv("DEMO_MAX_QUESTIONNAIRES", "5"))
+    DEMO_MAX_USERS: int = int(os.getenv("DEMO_MAX_USERS", "6"))
+    DEMO_RUN_COOLDOWN_SECONDS: int = int(os.getenv("DEMO_RUN_COOLDOWN_SECONDS", "60"))
+    DEMO_DAILY_RUN_CAP: int = int(os.getenv("DEMO_DAILY_RUN_CAP", "15"))
 
     EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
 

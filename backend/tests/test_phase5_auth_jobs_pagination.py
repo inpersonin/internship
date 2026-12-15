@@ -167,10 +167,18 @@ class _FakeCursor:
             }
             self.db.users[uid] = row
             self._results = [dict(row)]
-        elif s.startswith("SELECT id::text AS id, org_id, role, is_active FROM users WHERE id"):
+        elif s.startswith("SELECT id::text AS id, org_id, email, role, is_active FROM users WHERE id") or s.startswith("SELECT id::text AS id, org_id, role, is_active FROM users WHERE id"):
             uid, org = params
             u = self.db.users.get(uid)
             self._results = [dict(u)] if (u and u["org_id"] == org) else []
+        elif s.startswith("SELECT COUNT(*) AS cnt FROM users WHERE org_id = 'demo'"):
+            cnt = sum(1 for u in self.db.users.values() if u["org_id"] == "demo")
+            self._results = [{"cnt": cnt}]
+        elif "COUNT(*) FILTER (WHERE started_at >=" in s and "WHERE org_id = 'demo'" in s:
+            demo_runs = [j for j in self.db.jobs.values() if j["org_id"] == "demo" and j["kind"] == "run_questionnaire"]
+            now = datetime.now(timezone.utc)
+            since_last = min(((now - j["started_at"]).total_seconds() for j in demo_runs), default=None)
+            self._results = [{"daily_runs": len(demo_runs), "since_last_sec": since_last}]
         elif s.startswith("SELECT COUNT(*) AS cnt FROM users WHERE org_id = %s AND role = 'admin'"):
             org, exclude_uid = params
             cnt = sum(
@@ -1309,6 +1317,91 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
         self.assertEqual(out["answer_status"], "DRAFTED")
         self.assertTrue(out["model_info"].get("fallback"))
         self.assertIn("AES-256", out["draft_text"])
+
+    def test_16_one_click_demo_rate_limit_exemption_and_demo_org_guards(self):
+        demo_admin_id = str(uuid.uuid4())
+        demo_rev_id = str(uuid.uuid4())
+        self.db.users[demo_admin_id] = {
+            "id": demo_admin_id, "org_id": "demo", "email": settings.DEMO_ADMIN_EMAIL,
+            "name": "Demo Admin (Judge)", "role": "admin",
+            "password_hash": hash_password(settings.DEMO_ADMIN_PASSWORD), "is_active": True,
+        }
+        self.db.users[demo_rev_id] = {
+            "id": demo_rev_id, "org_id": "demo", "email": settings.DEMO_REVIEWER_EMAIL,
+            "name": "Demo Reviewer (Judge)", "role": "reviewer",
+            "password_hash": hash_password(settings.DEMO_REVIEWER_PASSWORD), "is_active": True,
+        }
+
+        class _ProxyReq:
+            client = _DummyClient()
+            headers = {"X-Forwarded-For": "203.0.113.55, 10.16.0.1"}
+
+        req = _ProxyReq()
+        with patch("app.main.get_conn", return_value=self.db):
+            # Repeated bad passwords against demo email never lock out the shared demo button
+            for _ in range(7):
+                with self.assertRaises(HTTPException) as bad:
+                    login(LoginRequest(email=settings.DEMO_REVIEWER_EMAIL, password="wrong", role="reviewer"), req)
+                self.assertEqual(bad.exception.status_code, 401)
+            ok_demo = login(
+                LoginRequest(email=settings.DEMO_REVIEWER_EMAIL, password=settings.DEMO_REVIEWER_PASSWORD, role="reviewer"),
+                req,
+            )
+            self.assertEqual(ok_demo["user"]["org_id"], "demo")
+            self.assertEqual(ok_demo["user"]["role"], "reviewer")
+
+            # Non-demo account is still strictly rate limited at 5 failures on the same XFF IP
+            for _ in range(5):
+                with self.assertRaises(HTTPException):
+                    login(LoginRequest(email="rev@orga.io", password="wrong", role="reviewer"), req)
+            with self.assertRaises(HTTPException) as locked:
+                login(LoginRequest(email="rev@orga.io", password="RevPass123!", role="reviewer"), req)
+            self.assertEqual(locked.exception.status_code, 429)
+
+            # Demo Admin cannot read/modify org-a answers (strict org isolation)
+            demo_adm_ctx = RequestContext(
+                org_id="demo", user_id=demo_admin_id, user_name="Demo Admin (Judge)",
+                email=settings.DEMO_ADMIN_EMAIL, role="admin",
+            )
+            org_a_ans = str(uuid.uuid4())
+            self.db.answers[org_a_ans] = {
+                "id": org_a_ans, "org_id": "org-a", "questionnaire_doc_id": str(uuid.uuid4()),
+                "question_index": 1, "question_text": "Private org-a Q",
+                "answer_status": "DRAFTED", "risk_level": "LOW",
+            }
+            with self.assertRaises(HTTPException) as iso_err:
+                get_answer_detail(org_a_ans, ctx=demo_adm_ctx)
+            self.assertEqual(iso_err.exception.status_code, 404)
+
+            # Seeded demo accounts cannot be deleted, deactivated, or demoted
+            with self.assertRaises(HTTPException) as del_seed:
+                delete_user(demo_rev_id, ctx=demo_adm_ctx)
+            self.assertEqual(del_seed.exception.status_code, 400)
+            with self.assertRaises(HTTPException) as deact_seed:
+                update_user(demo_rev_id, UpdateUserRequest(is_active=False), ctx=demo_adm_ctx)
+            self.assertEqual(deact_seed.exception.status_code, 400)
+
+            # Demo user creation cap enforced
+            for idx in range(settings.DEMO_MAX_USERS - 2):
+                create_user(
+                    CreateUserRequest(email=f"extra{idx}@proofguard.demo", name=f"Extra {idx}", password="Password123!", role="reviewer"),
+                    ctx=demo_adm_ctx,
+                )
+            with self.assertRaises(HTTPException) as cap_err:
+                create_user(
+                    CreateUserRequest(email="overflow@proofguard.demo", name="Overflow", password="Password123!", role="reviewer"),
+                    ctx=demo_adm_ctx,
+                )
+            self.assertEqual(cap_err.exception.status_code, 400)
+
+            # Demo pipeline run cooldown enforced (429)
+            self.db.jobs[str(uuid.uuid4())] = {
+                "id": str(uuid.uuid4()), "org_id": "demo", "kind": "run_questionnaire",
+                "target_id": str(uuid.uuid4()), "status": "done", "started_at": datetime.now(timezone.utc),
+            }
+            with self.assertRaises(HTTPException) as cd_err:
+                run_questionnaire_pipeline(str(uuid.uuid4()), ctx=demo_adm_ctx)
+            self.assertEqual(cd_err.exception.status_code, 429)
 
 
 if __name__ == "__main__":

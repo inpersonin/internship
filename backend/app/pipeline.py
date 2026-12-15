@@ -129,6 +129,14 @@ def run_verification_and_persist(
         compliance_attestation_requires_admin=bool(attestation_info.get("requires_admin_approval")),
     )
 
+    used_fallback = bool(
+        (model_info or {}).get("fallback")
+        or auditor_res.get("fallback")
+        or any("[deterministic fallback]" in (c.get("rationale") or "") for c in claims)
+    )
+    if used_fallback:
+        model_info = {**(model_info or {}), "fallback": True}
+
     final_status = base_status
     if base_status != "INSUFFICIENT_EVIDENCE":
         final_status = (

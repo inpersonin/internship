@@ -1031,6 +1031,11 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                       Suggested fix: {activeAns.auditor_findings.suggested_correction}
                     </div>
                   )}
+                  {(activeAns.model_info?.fallback || activeAns.auditor_findings?.fallback) && (
+                    <div className="text-[11px] text-slate-400 pt-1">
+                      Note: Live LLM quota was temporarily rate-limited (429); deterministic grounded lexical fallback completed this check safely.
+                    </div>
+                  )}
                 </div>
               )}
 

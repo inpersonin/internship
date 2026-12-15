@@ -172,7 +172,18 @@ def verify_access_token(token: str) -> Optional[dict]:
         return None
 
 
+def is_demo_email(email: str) -> bool:
+    norm = (email or "").strip().lower()
+    return norm in {
+        settings.DEMO_ADMIN_EMAIL.strip().lower(),
+        settings.DEMO_REVIEWER_EMAIL.strip().lower(),
+    }
+
+
 def is_login_rate_limited(client_ip: str, email: str) -> bool:
+    # Exempt public sandbox demo buttons so judges never get locked out of shared demo accounts.
+    if is_demo_email(email):
+        return False
     key = (client_ip or "unknown", (email or "").strip().lower())
     now = time.monotonic()
     with _RATE_LOCK:
@@ -182,6 +193,8 @@ def is_login_rate_limited(client_ip: str, email: str) -> bool:
 
 
 def record_login_failure(client_ip: str, email: str) -> None:
+    if is_demo_email(email):
+        return
     key = (client_ip or "unknown", (email or "").strip().lower())
     now = time.monotonic()
     with _RATE_LOCK:
