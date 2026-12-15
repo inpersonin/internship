@@ -1,7 +1,11 @@
 .neon
+.vercel/
+frontend/.vercel/
 node_modules/
 .env
 .env.local
+.env*.local
+frontend/.env*
 .venv/
 backend/.venv/
 backend/.pytest_cache/

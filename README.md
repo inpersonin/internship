@@ -2,7 +2,7 @@
 
 **Evidence-first RFP & Security Questionnaire Autofill Agent** built on one core rule: *never confuse a plausible answer with a verified answer.*
 
-- **Live Demo URL**: <https://inpersonin.github.io/internship/> *(Vercel-ready via `frontend/vercel.json` — deploy `frontend/` to Vercel with `VITE_API_BASE_URL=https://inpersonin-internship.hf.space` if promoting a Vercel URL as primary and keep GitHub Pages as backup)*
+- **Live Demo URL**: <https://proofguard-ai.vercel.app> *(Hosted on Vercel CDN; GitHub Pages backup: <https://inpersonin.github.io/internship/>)*
 
 ---
 
@@ -140,7 +140,7 @@ Measured against all **60 labeled synthetic CloudDesk questions** (`demo_data/ex
 Re-verified against official platform documentation (`2026-12-15`):
 - **Backend — Hugging Face Spaces (`https://inpersonin-internship.hf.space`)**: `cpu-basic` provides `2 vCPU / 16 GB RAM / 50 GB disk`; creating custom `sdk: docker` Spaces requires a paid PRO/Team plan ([HF Spaces Overview](https://huggingface.co/docs/hub/en/spaces-overview)), whereas free verified personal accounts get up to 2 ZeroGPU Gradio Spaces ([HF Spaces GPUs](https://huggingface.co/docs/hub/en/spaces-gpus)). Mounting FastAPI inside `backend/hf_space_app.py` (`sdk: gradio`) holds `BAAI/bge-small-en-v1.5` in memory without OOMing. Free Spaces sleep after inactivity; `.github/workflows/keep-warm.yml` pings `/api/health` every ~10 minutes (**best-effort** due to GitHub Actions cron jitter), and `LoginPage.jsx` automatically wakes & retries `/api/health` on cold first clicks.
 - **Why not Render / Railway Free for the Backend?**: Render Free Web Services allocate **`512 MB RAM`** and spin down after **15 min** inactivity (~1 min cold start) ([Render Free Docs](https://render.com/docs/free)); Railway's Free tier (`$5/mo` usage, `0.5 GB RAM`, sleeps after 5–10 min idle, after a 30-day `$5` trial) also caps RAM at **`0.5 GB`** ([Railway Docs](https://docs.railway.com)). Both `512 MB` caps are too small for PyTorch + `sentence-transformers` (`BAAI/bge-small-en-v1.5`) alongside FastAPI.
-- **Frontend — Vercel / GitHub Pages**: Vercel Hobby offers `$0/mo` (no credit card, personal/non-commercial use), `100 GB` Fast Data Transfer, `1M` CDN requests/mo, and **zero sleep** ([Vercel Hobby Limits](https://vercel.com/docs/limits)). `frontend/vercel.json` is configured for one-command deployment (`cd frontend && vercel --prod` with `VITE_API_BASE_URL=https://inpersonin-internship.hf.space`), with GitHub Pages kept active as a backup CDN.
+- **Frontend — Vercel (Primary Live URL: <https://proofguard-ai.vercel.app>) & GitHub Pages Backup**: Vercel Hobby offers `$0/mo` (no credit card, personal/non-commercial use), `100 GB` Fast Data Transfer, `1M` CDN requests/mo, and **zero sleep** ([Vercel Hobby Limits](https://vercel.com/docs/limits)). `frontend/vercel.json` deploys cleanly with `VITE_API_BASE_URL=https://inpersonin-internship.hf.space` set in Vercel environment settings; GitHub Pages remains active as a backup mirror.
 
 **Measured Neon Free-Tier (`ap-southeast-1`) API Latencies** (60-question dataset, GZip enabled):
 - `GET /api/summary`: `277.2 ms` avg (`180 B`) | `GET /api/dashboard`: `196.1 ms` avg (`907 B`)
@@ -166,6 +166,6 @@ Re-verified against official platform documentation (`2026-12-15`):
 - **Pricing Idea**: Starter (`$149/mo`, 1 workspace / 250 Qs/mo + `.xlsx` export), Growth (`$499/mo`, Commitment Firewall + Change Impact Simulator + audit CSV), Enterprise (custom VPC LLM + SSO + Jira/Linear sync).
 - **Links**:
   - **GitHub Repository**: <https://github.com/inpersonin/internship>
-  - **Live Demo Frontend**: <https://inpersonin.github.io/internship/>
+  - **Live Demo Frontend (Primary — Vercel)**: <https://proofguard-ai.vercel.app>
   - **Backend API Health**: <https://inpersonin-internship.hf.space/api/health>
   - **3-Minute Demo Video**: *(Add unlisted YouTube / Loom link after recording `DEMO_SCRIPT.md`)*

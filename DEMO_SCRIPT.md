@@ -1,6 +1,6 @@
 # ProofGuard AI — 3-Minute Timed Demo Video Script
 
-Record directly from the live deployed URL (**<https://inpersonin.github.io/internship/>** — or your primary Vercel URL once deployed) in a **fresh Incognito window**.
+Record directly from the live Vercel URL (**<https://proofguard-ai.vercel.app>**) in a **fresh Incognito window**.
 
 ---
 
