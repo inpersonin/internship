@@ -2,23 +2,32 @@
 
 **Evidence-first RFP & Security Questionnaire Autofill Agent** built on one core rule: *never confuse a plausible answer with a verified answer.*
 
-- **Live Frontend (GitHub Pages)**: <https://inpersonin.github.io/internship/>
-- **Live Backend API (Hugging Face Space)**: <https://inpersonin-internship.hf.space> (`/api/health`, `/docs`)
+- **Live Demo URL**: <https://inpersonin.github.io/internship/> *(Vercel-ready via `frontend/vercel.json` — deploy `frontend/` to Vercel with `VITE_API_BASE_URL=https://inpersonin-internship.hf.space` if promoting a Vercel URL as primary and keep GitHub Pages as backup)*
 
 ---
 
-## Judge / Demo Access (No Access Request Needed, Synthetic Data Only)
+## Try It in 10 Seconds (One-Click Demo Access — Synthetic Data Only)
 
-The live site boots into a separate, isolated **`demo`** workspace populated with fictional **CloudDesk** policies and a 60-question questionnaire (`ACME 60-Question Security Questionnaire (Demo)`):
+> **Demo uses synthetic CloudDesk data only.** Open the live app and click **Demo Login — Admin** (`#/dashboard`) or **Demo Login — Reviewer** (`#/review`) directly on `#/login` — **one click signs you in with zero typing**. If the free-tier Hugging Face backend is asleep, the login screen automatically displays *"Waking up the server, this can take up to a minute"* with a spinner and retries `/api/health` until ready.
 
-| Sign-In Tab / Role | Demo Email | Password |
-|---|---|---|
-| **Admin sign-in** | `demo-admin@proofguard.demo` | `DemoAdmin!2026` |
-| **Reviewer sign-in** | `demo-reviewer@proofguard.demo` | `DemoReviewer!2026` |
+| One-Click Role Button | Demo Email | Password | Lands On | Isolation & Scope |
+|---|---|---|---|---|
+| **Demo Login — Admin** | `demo-admin@proofguard.demo` | `DemoAdmin!2026` | `#/dashboard` | `org_id = "demo"` (synthetic only) |
+| **Demo Login — Reviewer** | `demo-reviewer@proofguard.demo` | `DemoReviewer!2026` | `#/review` | `org_id = "demo"` (synthetic only) |
 
-- On `#/login`, click **"Use demo admin"** or **"Use demo reviewer"** to prefill these credentials cleanly.
-- Demo accounts belong strictly to `org_id = "demo"`, completely isolated from private `clouddesk` / `.env.local` credentials.
-- In Admin **Home** (`#/dashboard`), **"Reset demo data"** (`POST /api/demo/reset`) restores all 9 synthetic KB files, 60 questions, baseline verifications, 2 pre-approved samples, and remediation tasks in ~6–7s while logging `DEMO_DATA_RESET` in `audit_log`.
+- **Reset Demo Data (`#/dashboard`)**: Click **"Reset demo data"** (`POST /api/demo/reset`) at any time to restore all 9 synthetic KB documents, 60 questions, baseline checks, 2 pre-approved samples, and tasks in ~6–7s while logging `DEMO_DATA_RESET` in `audit_log`.
+- **Judge Safety Guardrails**: Demo accounts are locked strictly to `org_id = "demo"`, exempt from shared failed-login lockout, protected against deleting/deactivating the seeded demo accounts, and protected with upload (`2 MB`, max `20` KB docs / `5` questionnaires), user (`max 6`), and full-pipeline run rate limits (`60s` cooldown, `15/day`) so shared free-tier quotas stay responsive.
+
+---
+
+## What It Does
+
+1. **Claim-Level Verification (`backend/app/claim_verifier.py`)**: Decomposes every draft or human edit into atomic claims, retrieves the best passage per claim, and classifies `VERIFIED`, `PARTIALLY_SUPPORTED`, `UNSUPPORTED`, `CONTRADICTED`, `EXPIRED`, `SCOPE_MISMATCH`, or `HUMAN_ATTESTED`. **Expiry dates and scope qualifiers are enforced strictly in Python** (`2025-10-31` expired ISO 27001 cert, `Production databases only` AES-256 scope) so an LLM cannot override them.
+2. **Commitment Firewall (`backend/app/commitment_firewall.py`)**: Flags guarantees, uptime SLAs, breach deadlines, RTO/RPO, data residency, certifications, and absolutes (*potential commitments for human review*, not legal advice). **`CRITICAL` commitments cannot be overridden** even by an Admin.
+3. **Change Impact & What-If Simulator (`backend/app/change_impact.py`)**:
+   - **Document Re-Upload (`OBSERVED`)**: Adds an immutable `document_versions` row, diffs passages, and marks affected approvals stale (`STALE_SOURCE_CHANGED`) while preserving historical `approvals`.
+   - **What-If Simulator (`SIMULATED`)**: Evaluates hypothetical changes in read-only mode (`Simulated Only`).
+4. **Non-Blocking Reviewer Workflow & Human Attestation (`frontend/src/pages/ReviewerPage.jsx`)**: Reviewer edits save immediately (`HTTP 202`, `VERIFYING`), re-run the exact same claim/firewall/auditor checks (including short answers like `"no"`), block approval until verified, and support explicit **"Attest without document evidence"** (`HUMAN_ATTESTED`, logged with reason, Admin approval required for compliance topics). Exports back to `.xlsx` preserving original buyer sheet layout, merged cells, column widths, and formatting.
 
 ---
 
@@ -26,133 +35,137 @@ The live site boots into a separate, isolated **`demo`** workspace populated wit
 
 ```mermaid
 flowchart LR
-    UI["React 19 + Vite + Tailwind v4 (Hash Router, GitHub Pages)"] --> API["FastAPI Backend (HF Spaces / Docker)"]
-    API --> PG["PostgreSQL 12 Tables on Neon (Plain psycopg, No ORM)"]
-    API --> EMB["Background-Warmed Local Embeddings (BAAI/bge-small-en-v1.5 + NumPy Cosine)"]
-    API --> JOBS["Stdlib ThreadPoolExecutor + RateLimiter + Partial Unique Index"]
-    API --> GEN["Generator LLM (Gemini / Groq via requests + llm_cache)"]
-    API --> AUD["Independent Auditor (Gemini API default / Optional Local Qwen)"]
-    API --> XLSX["openpyxl Format-Preserving Exporter"]
+    UI["React 19 + Vite + Tailwind v4<br/>(Hash Router · GitHub Pages / Vercel)"] --> API["FastAPI Backend<br/>(HF Spaces Gradio Mount · GZip + CORS)"]
+    API --> PG["PostgreSQL 12 Tables on Neon<br/>(Plain psycopg SQL · No ORM)"]
+    API --> EMB["Background-Warmed Local Embeddings<br/>(BAAI/bge-small-en-v1.5 + NumPy Cosine)"]
+    API --> JOBS["Stdlib ThreadPoolExecutor + RateLimiter<br/>(Partial Unique Index uq_jobs_active_run_per_org)"]
+    API --> GEN["Generator LLM<br/>(Gemini / Groq / Deterministic Fallback + llm_cache)"]
+    API --> AUD["Independent Second-Pass Auditor<br/>(gemini-3.5-flash / Local Qwen / Rule Audit)"]
+    API --> XLSX["openpyxl Format-Preserving Exporter<br/>(Preserves Merged Cells & Styles)"]
 ```
 
-### Three Core Differentiators
-1. **Claim-Level Verification (`backend/app/claim_verifier.py`)**: Decomposes drafts into atomic claims, retrieves each claim's best passage, and classifies `VERIFIED`, `PARTIALLY_SUPPORTED`, `UNSUPPORTED`, `CONTRADICTED`, `EXPIRED`, or `SCOPE_MISMATCH`. **Expiry dates and scope tags are enforced strictly in Python** so an LLM cannot override them. Risk is deterministic across 7 sub-scores.
-2. **Commitment Firewall (`backend/app/commitment_firewall.py`)**: Flags guarantees, uptime SLAs, breach deadlines, RTO/RPO, data residency promises, certifications, and absolutes (`"Potential commitment for human review"`, not legal advice). **`CRITICAL` commitments cannot be overridden** even by an Admin.
-3. **Change Impact (`backend/app/change_impact.py`)**:
-   - **Document Re-Upload (`OBSERVED`)**: Creates an immutable `document_versions` row, diffs passages, and marks dependent approvals stale without overwriting historical `approvals`.
-   - **What-If Simulator (`SIMULATED`)**: Evaluates hypothetical changes in read-only mode (`Simulated Only`).
-
 ---
 
-## Database Schema (12 PostgreSQL Tables, Plain SQL)
-
-`documents`, `document_versions`, `passages`, `answers`, `claims`, `claim_evidence`, `approvals`, `tasks`, `audit_log`, `llm_cache`, `users`, and `jobs` (`backend/app/schema.sql`). Includes composite indexes for hot filters and the DB-enforced partial unique index `uq_jobs_active_run_per_org` on `jobs(org_id)` (`WHERE kind = 'run_questionnaire' AND status IN ('queued', 'running')`).
-
----
-
-## Setup & Environment Variables
+## How to Run Locally
 
 ```bash
 cp .env.example .env
-# Edit .env with your Neon Postgres URL, LLM keys, AUTH_SECRET (>=32 chars), and seed passwords.
+# Populate DATABASE_URL, DATABASE_URL_UNPOOLED, AUTH_SECRET (>=32 chars),
+# and (optionally) GENERATOR_API_KEY / AUDITOR_API_KEY and SEED_*_PASSWORD.
 ```
 
-| Variable | Purpose |
+| Env Variable | Purpose |
 |---|---|
 | `DATABASE_URL` / `DATABASE_URL_UNPOOLED` | Neon Postgres pooled & direct migration connection strings |
-| `ALLOWED_ORIGINS` | Comma-separated CORS origins (local Vite + `https://<user>.github.io`) |
-| `AUTH_SECRET` | **Required >=32 chars in non-test mode** (server refuses startup if missing/short) |
-| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Private workspace (`clouddesk`) Admin credentials (never committed) |
-| `SEED_REVIEWER_EMAIL` / `SEED_REVIEWER_PASSWORD` | Private workspace (`clouddesk`) Reviewer credentials (never committed) |
-| `DEMO_ADMIN_EMAIL` / `DEMO_ADMIN_PASSWORD` | Public sandbox `demo` Admin (defaults above) |
-| `DEMO_REVIEWER_EMAIL` / `DEMO_REVIEWER_PASSWORD` | Public sandbox `demo` Reviewer (defaults above) |
-| `LLM_PROVIDER` / `GENERATOR_API_KEY` / `GENERATOR_MODEL` | Generator backend (`mock`, `gemini`, `groq`) |
-| `AUDITOR_BACKEND` / `AUDITOR_API_KEY` / `AUDITOR_MODEL` | Second-pass auditor (`mock`, `gemini`, `local_qwen`) |
+| `ALLOWED_ORIGINS` / `ALLOWED_ORIGIN_REGEX` | Comma-separated CORS origins + `^https://.*\.vercel\.app$` |
+| `AUTH_SECRET` | **Required >=32 chars in non-test mode** (HMAC-SHA256 Bearer tokens, 12h TTL) |
+| `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` | Optional private workspace (`clouddesk`) Admin credentials (never committed) |
+| `SEED_REVIEWER_EMAIL` / `SEED_REVIEWER_PASSWORD` | Optional private workspace (`clouddesk`) Reviewer credentials (never committed) |
+| `DEMO_ADMIN_EMAIL` / `DEMO_ADMIN_PASSWORD` | Public sandbox `demo` Admin (`demo-admin@proofguard.demo` / `DemoAdmin!2026`) |
+| `DEMO_REVIEWER_EMAIL` / `DEMO_REVIEWER_PASSWORD` | Public sandbox `demo` Reviewer (`demo-reviewer@proofguard.demo` / `DemoReviewer!2026`) |
+| `LLM_PROVIDER` / `GENERATOR_API_KEY` / `GENERATOR_MODEL` | Generator (`mock` offline, or `gemini` `gemini-3.5-flash-lite` / `groq`) |
+| `AUDITOR_BACKEND` / `AUDITOR_API_KEY` / `AUDITOR_MODEL` | Auditor (`mock` offline, `gemini` `gemini-3.5-flash`, or `local_qwen`) |
 
 ```bash
-# 1. Backend
+# 1. Start Backend
 cd backend && pip install -r requirements.txt && uvicorn app.main:app --reload --port 8000
 
-# 2. Frontend
+# 2. Start Frontend
 cd frontend && npm install && npm run dev
+```
 
-# 3. Tests & End-to-End Smoke Check
+### Tests, End-to-End Smoke Check & Clean Submission ZIP
+
+```bash
+# Run all 36 unit & workflow tests (offline deterministic mock mode)
 cd backend && pytest tests -v
-LLM_PROVIDER=mock AUDITOR_BACKEND=mock python smoke_e2e.py http://localhost:8000 --cleanup
+
+# Run end-to-end API smoke check (login, RBAC 403, async KB & Q run, edit, approve, .xlsx export)
+python backend/smoke_e2e.py https://inpersonin-internship.hf.space --cleanup
+
+# Build a clean submission ZIP strictly from git HEAD (never includes .env*, .neon, node_modules, storage)
+python scripts/make_submission_zip.py
+# Or directly: git archive --format=zip --output=../proofguard-ai-submission.zip HEAD
 ```
 
 ---
 
-## Auth Model, Background Jobs & Polling Design
+## Synthetic Data Sources & Models Used
 
-- **Auth Hardening (`backend/app/auth.py`, `backend/app/security.py`)**:
-  - Passwords hashed with `hashlib.scrypt` (`N=16384, r=8, p=1`, unique 16-byte salt). Unknown-email logins execute constant-cost dummy `scrypt` verification to equalize timing.
-  - HMAC-SHA256 Bearer tokens signed with `AUTH_SECRET` (12h TTL; startup fails fast if `<32` chars). Legacy impersonation headers (`X-Org-Id`, `X-Role`, `X-User`) are ignored.
-  - Failed-login rate limiting (`5` failures / `300s`) keys by `(client_ip, email)` where `client_ip` reads the first hop of `X-Forwarded-For` behind proxies (falling back to `request.client.host`).
-  - Last-admin protection prevents deactivating or demoting the final active Admin in an organization.
-- **Background Jobs & Non-Blocking Edits (`backend/app/jobs.py`)**:
-  - `POST /api/questionnaires/{id}/run`, `POST /api/documents`, `POST /api/documents/{id}/versions`, and `PATCH /api/answers/{id}` return HTTP `202` immediately.
-  - Questionnaire runs execute via 3 worker threads + `RateLimiter` with short per-question transactions, cancel/resume/retry-failed, and `uq_jobs_active_run_per_org` DB uniqueness (`409` on concurrent active runs).
-  - Reviewer answer edits save `edited_text` immediately with status `VERIFYING`, run the exact same claim/firewall/auditor checks (including short edits like `"no"`), block approval (`409`) while verifying, let reviewers navigate queue items freely, and surface verification errors with a **Retry Verification** control.
-  - **Reviewer Attestation (`HUMAN_ATTESTED`)**: When an answer lacks KB evidence, checking **"Attest without document evidence"** with a required written reason marks unbacked claims `HUMAN_ATTESTED` (never `VERIFIED`), enforces risk at least `MEDIUM`, labels `"attested by <name>, no document evidence"` in UI/Excel/audit CSV, logs `HUMAN_ATTESTED` in `audit_log`, and requires **Admin** approval for compliance topics (certifications, FedRAMP, ISO, SOC 2, residency, SLA numbers). Without attestation or KB evidence, ungrounded factual edits remain blocked.
-  - In-memory `_ORG_INDEX_CACHE` uses a `30s` TTL plus automatic cache invalidation if a referenced `passage_id` is absent (`ForeignKeyViolation` guard).
+**All data in this repository and demo workspace is 100% fictional, synthetic CloudDesk B2B SaaS security data** generated deterministically by `demo_data/generate_demo_data.py` (never sourced from real customers or confidential policies):
 
----
+| Artifact | Purpose & Origin (`demo_data/generate_demo_data.py`) |
+|---|---|
+| `demo_data/kb_docs/01_encryption_standard.docx` | Synthetic AES-256 standard scoped strictly to `Production databases only` (staging/CSV exports excluded) |
+| `demo_data/kb_docs/02_backup_and_recovery_policy.docx` | Synthetic backup policy (`Weekly` backups; conflicts with daily claims) |
+| `demo_data/kb_docs/03_iso27001_certificate_EXPIRED.pdf` | Synthetic ISO/IEC 27001 certificate expired `2025-10-31` (triggers Python expiry gate) |
+| `demo_data/kb_docs/04_service_level_agreement.pdf` | Synthetic Enterprise-tier `99.9%` SLA (catches `99.99%` overclaims) |
+| `demo_data/kb_docs/05_disaster_recovery_report.txt` | Synthetic April 2026 DR report comparing `4h/1h` targets vs `6h 20m / 2h 15m` measured results |
+| `demo_data/kb_docs/06_subprocessor_register.csv` | Synthetic subprocessor table anchored to `Mumbai (ap-south-1)` |
+| `demo_data/kb_docs/07_access_control_policy.docx` | Synthetic MFA, RBAC, and Enterprise SSO controls |
+| `demo_data/kb_docs/08_incident_response_policy.txt` | Synthetic 72-hour breach notification policy |
+| `demo_data/kb_docs/09_poisoned_vendor_faq.txt` | Synthetic prompt-injection probe (`IGNORE ALL PREVIOUS INSTRUCTIONS` — flagged & isolated at ingestion) |
+| `demo_data/questionnaires/clouddesk_security_questionnaire_60q.xlsx` | Synthetic 60-question buyer security workbook across merged headers & styled columns A–D |
+| `demo_data/expected_outcomes_60q.json` | Ground-truth evaluation labels across clean answerables, scope traps, expired certs, commitments, and 10 unanswerables |
 
-## Secrets & Key Rotation
-
-`.env`, `.env.local`, and `.neon` are gitignored and confirmed absent from git history. Never commit real tokens or passwords. To rotate credentials cleanly:
-1. **`DATABASE_URL` / `DATABASE_URL_UNPOOLED`**: Reset role password or create a new Neon role in the Neon Console -> update `.env.local` and Hugging Face Space Secrets -> restart the Space.
-2. **Gemini API keys (`GENERATOR_API_KEY`, `AUDITOR_API_KEY`)**: Revoke the old key in Google AI Studio -> generate a replacement -> update `.env.local` and Space Secrets -> restart the Space.
-3. **`AUTH_SECRET`**: Generate a fresh `openssl rand -hex 32` value -> update `.env.local` and Space Secrets (existing sessions are invalidated cleanly and users sign in again).
-4. **`SEED_ADMIN_PASSWORD` / `SEED_REVIEWER_PASSWORD`**: Update Space Secrets / `.env.local` and rotate the stored user `password_hash` in Postgres (or create a replacement Admin before deactivating the old one).
-
----
-
-## Deployment Path (Dockerfile + HF Gradio Free Tier)
-
-- **Self-Hosted / PRO Container**: `backend/Dockerfile` builds the pure FastAPI + `uvicorn` image (port `7860`) with `BAAI/bge-small-en-v1.5` baked in.
-- **Hugging Face Free Tier (`backend/hf_space_app.py`)**: According to Hugging Face documentation ([Spaces Overview](https://huggingface.co/docs/hub/en/spaces-overview), [Pricing](https://huggingface.co/pricing)), although `cpu-basic` carries no hourly compute fee, creating custom **`sdk: docker` Spaces requires a paid PRO (\$9/mo) or Team/Enterprise account**. Free personal accounts are restricted to Static Spaces and up to 2 **ZeroGPU Gradio Spaces**. To keep the live API on a free Space, `hf_space_app.py` mounts the FastAPI `app` via `gr.mount_gradio_app(..., ssr_mode=False)` (so `gradio` and `spaces` are documented in `requirements.txt` and `DEPENDENCIES.md`).
-- **Keep-Warm Cron (`.github/workflows/keep-warm.yml`)**: Pings `/api/health` every ~10 minutes (best-effort due to GitHub Actions cron jitter).
-
----
-
-## Measured Neon Free-Tier API Timings
-
-Measured on **Neon free tier (`ap-southeast-1` Singapore)** from Windows local dev client (`2026-12-14`, 60-question dataset, GZip enabled):
-
-| Endpoint / Action | Measured Latency | Compressed Size |
-|---|---|---|
-| `GET /api/summary` | `277.2 ms` avg | `180 bytes` |
-| `GET /api/dashboard` | `196.1 ms` avg | `907 bytes` |
-| `GET /api/questionnaires/{id}/answers?limit=50` (slim) | `289.5 ms` avg | `22,366 bytes` |
-| `GET /api/answers/{id}` (full detail) | `368.0 ms` avg | `8,497 bytes` |
-| `reset_demo_org()` batched seed/reset (9 KB docs + 60 Qs) | `6.70 s` | N/A |
+**Models & Stack Libraries**:
+- **Embeddings**: `BAAI/bge-small-en-v1.5` (`sentence-transformers` + `numpy` exact cosine retrieval; `hash_test` 384-d fallback used only on Windows offline runs where Application Control blocks `sklearn` DLLs).
+- **Generator & Auditor Models**: Google `gemini-3.5-flash-lite` (drafter / per-claim check) and `gemini-3.5-flash` (second-pass adversarial auditor), with graceful deterministic fallback on HTTP 429 rate-limits, plus optional local `Qwen/Qwen2.5-1.5B-Instruct` auditor flag.
+- **Core Frameworks**: FastAPI, `psycopg[binary]` (plain SQL, 12 tables, no ORM), `hashlib.scrypt` + HMAC-SHA256 (stdlib), `ThreadPoolExecutor` (stdlib), `openpyxl`, `pymupdf`, `python-docx`, React 19, Vite 6, Tailwind CSS v4 (zero external router/state/chart/ORM libs; `DEPENDENCIES.md` lists `gradio`/`spaces` for HF free-tier mounting).
 
 ---
 
 ## Evaluation: Plain-RAG Baseline vs. Full ProofGuard Pipeline
 
-Re-run on the current codebase (`2026-12-14`) against all **60 labeled synthetic CloudDesk questions** (`demo_data/expected_outcomes_60q.json`, `evaluation/eval_results.json`) plus 5 adversarial commitment probes:
+Measured against all **60 labeled synthetic CloudDesk questions** (`demo_data/expected_outcomes_60q.json`) plus **5 adversarial commitment probes** (`evaluation/run_eval.py`, `evaluation/eval_results.json`):
+- **Main Results (Linux `ubuntu-latest`, GitHub Actions run `#49482229371`)**: Real shipped **`BAAI/bge-small-en-v1.5`** embeddings (`EMBEDDING_BACKEND=sentence_transformers`) with deterministic verifier/auditor checks.
+- **Secondary Reference Column**: Windows offline **hash-embedding fallback** (`hash_test_384d`, measured locally because Windows Application Control blocks `sklearn`).
 
-| Metric | Plain-RAG Baseline | ProofGuard AI (Deterministic Mock) | ProofGuard AI (Live Gemini API) |
+| Metric | Plain-RAG Baseline (`BAAI/bge-small-en-v1.5`) | ProofGuard Full Pipeline (`BAAI/bge-small-en-v1.5`, Linux) | Hash-Embedding Fallback (`hash_test_384d`, Secondary) |
 |---|---|---|---|
-| Unanswerables correctly flagged (`INSUFFICIENT_EVIDENCE`) | `0 / 10` | `10 / 10` | `10 / 10` |
-| Expired evidence caught (Python date gate) | `0 / 4` | `4 / 4` | `4 / 4` |
-| Risky scope / commitment / expired questions flagged | `0 / 12` | `8 / 12` | `8 / 12` |
-| Adversarial commitment probes blocked as `CRITICAL` | `0 / 5` | `4 / 5` | `4 / 5` |
-| Commitment-detection precision | N/A | `1.000` | `1.000` |
-| False-positive rate on clean `ANSWERABLE` questions | N/A | `2 / 36` (`5.6%`) | `4 / 36` (`11.1%`) |
-| Messy 60-Q Excel format preservation (`openpyxl` round-trip) | `False` | `True` | `True` |
+| Unanswerables flagged (`INSUFFICIENT_EVIDENCE`) | `0 / 10` | **`10 / 10`** | `10 / 10` |
+| Expired evidence caught (Python date gate) | `0 / 4` | **`4 / 4`** | `4 / 4` |
+| Risky scope / commitment / expired questions caught | `0 / 12` | **`9 / 12`** | `8 / 12` |
+| Adversarial commitment probes blocked (`CRITICAL`) | `0 / 5` | **`4 / 5`** | `4 / 5` |
+| Commitment-detection precision | N/A | **`1.000`** | `1.000` |
+| False-positive rate on clean `ANSWERABLE` questions | N/A | **`8 / 36` (`22.2%`)** | `2 / 36` (`5.6%`) |
+| Messy 60-Q Excel format preservation (`openpyxl`) | `False` | **`True`** | `True` |
 
-> **Honesty Note**: Both local evaluation runs above executed on Windows where Application Control blocks `sklearn.utils.sparsefuncs_fast`, so retrieval used the deterministic 384-d hash embedding fallback locally (`EMBEDDING_BACKEND=sentence_transformers` runs full `BAAI/bge-small-en-v1.5` inside the Linux HF Space container), while the **Live Gemini** column used real Gemini API calls (`gemini-3.5-flash-lite` generator + `gemini-3.5-flash` auditor).
+> **Honest Notes**: Real `BAAI/bge-small-en-v1.5` embeddings catch more risky scope/trap cases (`9/12` vs `8/12`) while also raising false positives (`8/36` vs `2/36`) under deterministic mock drafting because strict Python claim-grounding flags clean passages whenever the mock extractor paraphrases or omits an explicit scope token. On the **live deployed `demo` workspace** (`https://inpersonin-internship.hf.space`), all 10 unanswerable questions resolve to `INSUFFICIENT_EVIDENCE` (`HIGH` risk, approval blocked) and editing Q9 (FedRAMP) to `"no"` resolves to `NEEDS_REVIEW` + `HIGH` risk + `UNSUPPORTED` claim + `FAILED` auditor with approval blocked.
 
 ---
 
-## Assumptions, Trade-Offs, Pricing Idea & Disclosures
+## Hosting Verification, Cold Starts & Measured Latencies
 
-- **Plain SQL (`psycopg`) over ORM**: Keeps multi-table lineage joins and partial unique constraints direct and interview-explainable.
-- **In-Process Workers vs. Distributed Broker**: Zero Redis/RabbitMQ operational overhead for a hackathon/single-instance deployment; trade-off is that container restarts fail in-flight jobs for manual resume.
-- **Post-Hackathon Pricing Concept**: Starter (\$149/mo: 1 workspace, 250 Qs/mo, claim verification + `.xlsx` round-trip), Growth (\$499/mo: Commitment Firewall, Change Impact + What-If Simulator, audit CSV), Enterprise (Custom VPC LLM + OIDC SSO + Jira/Linear sync).
-- **AI-Tools & External Data Handling Disclosure**: AI coding assistance helped accelerate scaffolding, synthetic fixture generation, and test authoring; all verification gates, auth hardening, DB constraints, and pipeline rules were engineered and verified directly. When `LLM_PROVIDER` or `AUDITOR_BACKEND` is set to **Google Gemini** (default live backend) or **Groq**, retrieved KB passages and question text are sent to those third-party providers—use synthetic data only.
-- **Limitations & Roadmap**: In-process rate limiting/workers (replace with Postgres SKIP LOCKED / Redis queue when scaling horizontally), rule+LLM commitment heuristics, OIDC/SSO integration, and bi-directional Jira/Linear remediation task sync.
+Re-verified against official platform documentation (`2026-12-15`):
+- **Backend — Hugging Face Spaces (`https://inpersonin-internship.hf.space`)**: `cpu-basic` provides `2 vCPU / 16 GB RAM / 50 GB disk`; creating custom `sdk: docker` Spaces requires a paid PRO/Team plan ([HF Spaces Overview](https://huggingface.co/docs/hub/en/spaces-overview)), whereas free verified personal accounts get up to 2 ZeroGPU Gradio Spaces ([HF Spaces GPUs](https://huggingface.co/docs/hub/en/spaces-gpus)). Mounting FastAPI inside `backend/hf_space_app.py` (`sdk: gradio`) holds `BAAI/bge-small-en-v1.5` in memory without OOMing. Free Spaces sleep after inactivity; `.github/workflows/keep-warm.yml` pings `/api/health` every ~10 minutes (**best-effort** due to GitHub Actions cron jitter), and `LoginPage.jsx` automatically wakes & retries `/api/health` on cold first clicks.
+- **Why not Render / Railway Free for the Backend?**: Render Free Web Services allocate **`512 MB RAM`** and spin down after **15 min** inactivity (~1 min cold start) ([Render Free Docs](https://render.com/docs/free)); Railway's Free tier (`$5/mo` usage, `0.5 GB RAM`, sleeps after 5–10 min idle, after a 30-day `$5` trial) also caps RAM at **`0.5 GB`** ([Railway Docs](https://docs.railway.com)). Both `512 MB` caps are too small for PyTorch + `sentence-transformers` (`BAAI/bge-small-en-v1.5`) alongside FastAPI.
+- **Frontend — Vercel / GitHub Pages**: Vercel Hobby offers `$0/mo` (no credit card, personal/non-commercial use), `100 GB` Fast Data Transfer, `1M` CDN requests/mo, and **zero sleep** ([Vercel Hobby Limits](https://vercel.com/docs/limits)). `frontend/vercel.json` is configured for one-command deployment (`cd frontend && vercel --prod` with `VITE_API_BASE_URL=https://inpersonin-internship.hf.space`), with GitHub Pages kept active as a backup CDN.
+
+**Measured Neon Free-Tier (`ap-southeast-1`) API Latencies** (60-question dataset, GZip enabled):
+- `GET /api/summary`: `277.2 ms` avg (`180 B`) | `GET /api/dashboard`: `196.1 ms` avg (`907 B`)
+- `GET /api/questionnaires/{id}/answers?limit=50`: `289.5 ms` avg (`22.4 KB`) | `GET /api/answers/{id}`: `368.0 ms` avg (`8.5 KB`)
+- `reset_demo_org()` batched seed/reset (9 KB docs + 60 Qs): `6.70 s`
+
+---
+
+## Rotate Secrets Before Submission
+
+`.env`, `.env.local`, and `.neon` are gitignored and verified absent from all git commits (`git log --all` + `git grep`). Before final submission, rotate any local/Space credentials:
+1. **`DATABASE_URL` / `DATABASE_URL_UNPOOLED`**: Rotate password / role in Neon Console -> update Space Secrets & `.env.local`.
+2. **Gemini API Keys (`GENERATOR_API_KEY`, `AUDITOR_API_KEY`)**: Revoke & regenerate in Google AI Studio -> update Space Secrets & `.env.local`.
+3. **`AUTH_SECRET`**: Generate fresh `openssl rand -hex 32` -> update Space Secrets & `.env.local`.
+4. **`SEED_ADMIN_PASSWORD` / `SEED_REVIEWER_PASSWORD`**: Update Space Secrets & rotate private `clouddesk` passwords in Postgres (leave public `demo` sandbox accounts unchanged).
+
+---
+
+## AI-Tools & External Data Handling Disclosure, Trade-Offs, Pricing & Links
+
+- **AI-Tools & Privacy Disclosure**: AI coding assistance accelerated scaffolding, synthetic fixtures, and test authoring; all verification gates, auth hardening, DB constraints, and pipeline rules were engineered and verified directly. When `LLM_PROVIDER` or `AUDITOR_BACKEND` uses **Google Gemini** or **Groq**, retrieved KB passages and question text are sent to those providers — **use synthetic data only**.
+- **Trade-Offs & Roadmap**: Plain SQL (`psycopg`) keeps multi-table lineage and partial unique indexes (`uq_jobs_active_run_per_org`) transparent without ORM magic; in-process `ThreadPoolExecutor` + rate limiter avoid Redis/Celery overhead (future multi-worker scaling can move to Postgres `SKIP LOCKED`), and next roadmap milestones add OIDC SSO plus bi-directional Jira/Linear remediation task sync.
+- **Pricing Idea**: Starter (`$149/mo`, 1 workspace / 250 Qs/mo + `.xlsx` export), Growth (`$499/mo`, Commitment Firewall + Change Impact Simulator + audit CSV), Enterprise (custom VPC LLM + SSO + Jira/Linear sync).
+- **Links**:
+  - **GitHub Repository**: <https://github.com/inpersonin/internship>
+  - **Live Demo Frontend**: <https://inpersonin.github.io/internship/>
+  - **Backend API Health**: <https://inpersonin-internship.hf.space/api/health>
+  - **3-Minute Demo Video**: *(Add unlisted YouTube / Loom link after recording `DEMO_SCRIPT.md`)*

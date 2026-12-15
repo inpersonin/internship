@@ -137,15 +137,15 @@ def main() -> int:
     assert st == 403, f"Expected 403 for reviewer on /api/users, got {st}: {rbac_err}"
     print("3. Reviewer login + 403 RBAC check OK:", rev["user"]["email"])
 
-    # 4. Admin uploads KB doc (async job)
+    # 4. Admin uploads KB doc (async job) using a unique synthetic topic so seeded org policies don't conflict
     kb_md = (
-        "# CloudDesk Smoke Encryption Control\n\n"
-        "All customer production data is encrypted at rest using AES-256 across all production databases and object storage.\n"
+        "# CloudDesk SmokeVault HSM Rotation Policy\n\n"
+        "SmokeVault HSM keys are rotated quarterly using FIPS 140-3 Level 3 hardware modules across SmokeVault environments.\n"
     ).encode("utf-8")
     st, doc_res = http_multipart(
         f"{base_url}/api/documents",
-        fields={"category": "security", "title": "Smoke Test Encryption Policy"},
-        files={"file": ("smoke_policy.txt", kb_md, "text/plain")},
+        fields={"category": "security", "title": "SmokeVault HSM Rotation Policy"},
+        files={"file": ("smoke_hsm_policy.txt", kb_md, "text/plain")},
         headers=admin_h,
     )
     assert st in (200, 202), f"Doc upload failed: {st} {doc_res}"
@@ -163,7 +163,7 @@ def main() -> int:
     ws = wb.active
     ws.title = "Security"
     ws.append(["Question", "Answer", "Status", "Citations"])
-    ws.append(["Is all customer production data encrypted at rest with AES-256?", "", "", ""])
+    ws.append(["Does SmokeVault rotate HSM keys quarterly using FIPS 140-3 modules?", "", "", ""])
     buf = io.BytesIO()
     wb.save(buf)
 
@@ -211,7 +211,7 @@ def main() -> int:
             f"{base_url}/api/answers/{ans_id}",
             method="PATCH",
             headers=reviewer_h,
-            body={"edited_text": "All customer production data is encrypted at rest using AES-256."},
+            body={"edited_text": "SmokeVault HSM keys are rotated quarterly using FIPS 140-3 Level 3 hardware modules."},
         )
         assert st in (200, 202), f"Reviewer PATCH edit failed: {st} {ed_res}"
         if ed_res.get("job_id"):
@@ -237,22 +237,50 @@ def main() -> int:
         import psycopg
         with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
             with conn.cursor() as cur:
+                smoke_titles = (
+                    "Smoke Test Questionnaire",
+                    "Smoke Test Encryption Policy",
+                    "SmokeVault HSM Rotation Policy",
+                )
                 cur.execute(
-                    "DELETE FROM audit_log WHERE org_id = 'clouddesk' AND (entity_id IN (%s, %s, %s) OR payload::text LIKE '%%Smoke Test%%')",
+                    "SELECT id::text AS id FROM documents WHERE org_id = 'clouddesk' AND title = ANY(%s)",
+                    (list(smoke_titles),),
+                )
+                smoke_doc_ids = [r["id"] for r in cur.fetchall()] if hasattr(cur.fetchone, "__call__") else []
+                # Re-query safely regardless of row_factory
+                cur.execute(
+                    "SELECT id::text FROM documents WHERE org_id = 'clouddesk' AND title = ANY(%s)",
+                    (list(smoke_titles),),
+                )
+                smoke_doc_ids = [list(r.values())[0] if isinstance(r, dict) else r[0] for r in cur.fetchall()]
+                if smoke_doc_ids:
+                    cur.execute(
+                        "DELETE FROM claim_evidence WHERE document_version_id IN (SELECT id FROM document_versions WHERE document_id = ANY(%s::uuid[]))",
+                        (smoke_doc_ids,),
+                    )
+                    cur.execute(
+                        "DELETE FROM claims WHERE answer_id IN (SELECT id FROM answers WHERE questionnaire_doc_id = ANY(%s::uuid[]))",
+                        (smoke_doc_ids,),
+                    )
+                    cur.execute(
+                        "DELETE FROM answers WHERE questionnaire_doc_id = ANY(%s::uuid[])",
+                        (smoke_doc_ids,),
+                    )
+                cur.execute(
+                    "DELETE FROM audit_log WHERE org_id = 'clouddesk' AND (entity_id IN (%s, %s, %s) OR payload::text LIKE '%%Smoke%%')",
                     (doc_id, q_id, ans_id),
                 )
                 cur.execute(
-                    "DELETE FROM jobs WHERE org_id = 'clouddesk' AND (current_label LIKE 'Smoke Test%%' OR target_id IN (%s, %s))",
+                    "DELETE FROM jobs WHERE org_id = 'clouddesk' AND (current_label LIKE 'Smoke%%' OR target_id IN (%s, %s))",
                     (doc_id, q_id),
                 )
                 cur.execute(
-                    "UPDATE documents SET current_version_id = NULL WHERE org_id = 'clouddesk' AND title IN ('Smoke Test Questionnaire', 'Smoke Test Encryption Policy')"
+                    "UPDATE documents SET current_version_id = NULL WHERE org_id = 'clouddesk' AND title = ANY(%s)",
+                    (list(smoke_titles),),
                 )
                 cur.execute(
-                    "DELETE FROM documents WHERE org_id = 'clouddesk' AND title = 'Smoke Test Questionnaire'"
-                )
-                cur.execute(
-                    "DELETE FROM documents WHERE org_id = 'clouddesk' AND title = 'Smoke Test Encryption Policy'"
+                    "DELETE FROM documents WHERE org_id = 'clouddesk' AND title = ANY(%s)",
+                    (list(smoke_titles),),
                 )
             conn.commit()
         print("8. Cleaned up synthetic smoke rows from DB")

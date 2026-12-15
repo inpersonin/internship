@@ -1,39 +1,56 @@
-# ProofGuard AI — Judge & Live Demo Script (3 Minutes)
+# ProofGuard AI — 3-Minute Timed Demo Video Script
 
-Judges can evaluate directly on the live site (**<https://inpersonin.github.io/internship/>**) with one-click synthetic demo credentials (`demo` org — completely separate from private secrets and safely resettable). You can also run locally (`uvicorn` + `vite`) as a rate-limit-free fallback.
-
-## Demo Workspace Credentials (Synthetic Data Only)
-- **Demo Admin**: Click **"Use demo admin"** on `#/login` (`demo-admin@proofguard.demo` / `DemoAdmin!2026`)
-- **Demo Reviewer**: Click **"Use demo reviewer"** on `#/login` (`demo-reviewer@proofguard.demo` / `DemoReviewer!2026`)
+Record directly from the live deployed URL (**<https://inpersonin.github.io/internship/>** — or your primary Vercel URL once deployed) in a **fresh Incognito window**.
 
 ---
 
-## Beat-by-Beat Judge Walkthrough (180 Seconds)
+## Pre-Recording Checklist (Do This 2 Minutes Before Recording)
 
-### 0:00 – 0:25 | One-Click Judge Login & Admin Command Center (`#/dashboard`)
-1. Open **<https://inpersonin.github.io/internship/>**.
-2. Click **"Use demo admin"** -> **"Sign in as Admin"**.
-3. On **Admin Command Center**, highlight:
-   - Live metrics and the **"Needs Attention"** action cards (`Answers Needing Review`, `Unsupported Claims`, `Expired Evidence Claims`, `Unassigned Tasks`, `Failed Jobs`).
-   - Honest model disclosure showing exact provider/model names and `Embeddings: ready`.
+1. **Warm the HF Space**: Open <https://inpersonin-internship.hf.space/api/health> in a tab and confirm `"status": "ok"` and `"embedding_status": "ready"`.
+2. **Reset the Demo Workspace**: Click **Demo Login — Admin** -> click **Reset demo data** -> confirm **Restore Seeded Demo** so all 9 KB docs, 60 questions, 2 pre-approved samples, and tasks are clean.
+3. **Open Fresh Incognito Window**: Navigate to the live frontend URL at `#/login` (zoom 100%, bookmarks bar hidden) and start recording.
 
-### 0:25 – 0:55 | Knowledge Base (`#/knowledge`) & Questionnaires (`#/questionnaires`)
-1. Open **Knowledge** (`#/knowledge`): point out all 9 synthetic CloudDesk files, `03_iso27001_certificate_EXPIRED.pdf` (`Expiry: 2025-10-31`), and `09_poisoned_vendor_faq.txt` (`1 Injection` badge).
-2. Open **Questionnaires** (`#/questionnaires`): show `ACME 60-Question Security Questionnaire (Demo)` and explain that **Run Verification** launches an HTTP `202` background job (`ThreadPoolExecutor` + DB partial unique index lock preventing concurrent duplicate runs).
+### Fallback Plan If the Space Sleeps During Recording
+- Because `LoginPage.jsx` includes automatic server wake-up recovery, clicking **Demo Login — Admin** while sleeping displays *"Waking up the server, this can take up to a minute"* with a spinner and logs in automatically once healthy.
+- If live Gemini rate-limits mid-recording, ProofGuard degrades cleanly to its deterministic evidence-grounded fallback without crashing; or switch to local `uvicorn app.main:app --port 8000` + `npm run dev` as an instant zero-network fallback.
 
-### 0:55 – 2:00 | Switch to Demo Reviewer -> Non-Blocking Edit & Guardrails (`#/review`)
-1. Click **Sign Out** in the sidebar -> click **"Use demo reviewer"** -> **"Sign in as Reviewer"**.
-2. Note Admin-only pages (`Knowledge`, `Questionnaires`, `Users`, `Impact`, `Tasks`) are hidden and enforce `403` on the API.
-3. On **Review Queue** (`#/review`, sorted `CRITICAL -> HIGH -> MEDIUM -> LOW`, shortcuts `J`/`K`/`A`/`R`/`E`/`?`):
-   - Click **Q1** -> expand a claim chip to view exact passage text, evidence date, expiry, and scope enforcement.
-   - Click **Q6** (ISO 27001) -> show Python date check blocking expired evidence.
-   - Click into the answer editor (`E`) -> type a conservative edit (or test `"We guarantee 99.99% uptime for all customers"` to trigger the non-overridable **CRITICAL Commitment Firewall**) -> click **Save & Re-Verify**.
-   - **Observe**: **Save & Re-Verify** returns immediately with status `VERIFYING`, disables **Approve** for that item while verification runs in the background, and lets you move cleanly to other questions (`J`/`K`) without freezing the UI! Once verification finishes, it unlocks (or surfaces Retry if failed).
-   - Approve a verified clean question (`A`) -> auto-advances to the next item.
+---
 
-### 2:00 – 3:00 | Risk Center, Impact Simulator, Excel Export & Demo Reset
-1. Sign back in via **"Use demo admin"**:
-   - Open **Risk Center** (`#/risk` — `Atomic Claims`, grouped `Commitment Firewall`, `Audit Log`) and **Impact** (`#/impact`).
-   - Run **What-If Simulator** (`"Hosting moves from Mumbai to Frankfurt"`) and point out `[Simulated Only]` (never mutates approvals).
-   - Open **Questionnaires** -> click **Export Approved Excel** (format-preserving `.xlsx` with buyer columns A–D & styles intact, zero fabricated answers) and **Export Audit CSV**.
-   - Finally, return to **Home** (`#/dashboard`) -> click **Reset demo data** -> confirm in the dialog. Wait ~6s as the workspace restores all 9 KB documents, 60 questions, baseline approvals, and logs `DEMO_DATA_RESET` cleanly in the Audit Log!
+## Timed Script (0:00 – 3:00)
+
+### `0:00 – 0:20` | The Problem & Three Differentiators
+- **Visual**: Stay on `#/login` showing *"One-Click Live Demo & Sign In"* and *"Demo uses synthetic CloudDesk data only."*
+- **Voiceover**: *"Security questionnaires take teams days because standard RAG drafts look confident even when evidence is missing, expired, or mis-scoped. ProofGuard AI solves that with three hard guarantees: per-claim verification with Python-enforced dates and scope, a non-overridable Commitment Firewall, and Change Impact tracking—all backed by format-preserving Excel export."*
+
+### `0:20 – 0:40` | One-Click Demo Login as Admin (`#/dashboard`)
+- **Visual**: Click **Demo Login — Admin** (one click, no password typing). Land on **Admin Command Center** (`#/dashboard`).
+- **Voiceover**: *"One click signs into our isolated synthetic CloudDesk demo workspace with scrypt-hashed accounts and HMAC tokens. Immediately the Admin Command Center surfaces what needs attention—unsupported claims, expired evidence, unassigned tasks—plus model and embedding status."*
+
+### `0:40 – 1:20` | Questionnaire Run & Claim-Level Verification (`#/questionnaires` -> `#/review`)
+- **Visual**:
+  1. Open **Questionnaires** (`#/questionnaires`) -> show `ACME 60-Question Security Questionnaire (Demo)` and explain **Run Verification** launches an HTTP `202` background job pool (`ThreadPoolExecutor` + DB uniqueness lock preventing concurrent duplicate runs).
+  2. Click **Open Review Queue** -> open **Q1 (AES-256)** to show the `"Production databases only"` scope chip, then open **Q6 (ISO 27001)** (`EXPIRED` `2025-10-31`) and **Q5/Uptime** showing **CRITICAL (No Override)** blocking approval on a `99.99%` SLA trap.
+- **Voiceover**: *"Every draft is broken into atomic claims checked independently. Even if an LLM misses it, Python blocks expired certificates like ISO 27001 from 2025-10-31 and enforces production-only scope limits. Meanwhile, CRITICAL contractual commitments like 99.99% uptime cannot be overridden—even by an Admin."*
+
+### `1:20 – 1:50` | Change Impact: What-If Simulator & Source Re-Upload (`#/impact` & `#/knowledge`)
+- **Visual**:
+  1. Open **Impact** (`#/impact`) -> enter `"Hosting moves from Mumbai to Singapore"` in **What-If Change Simulator** -> click **Run Simulation** -> highlight the `Simulated Only` badge showing dependent residency answers without mutating approvals.
+  2. Open **Knowledge** (`#/knowledge`) -> point out `09_poisoned_vendor_faq.txt` (`1 Injection` badge), click **Metadata & Versions** on `01 Encryption Standard` to show `v1` history and validity dates (and note re-uploading a new version automatically diffs passages and flags affected approvals stale without erasing historical audit records).
+- **Voiceover**: *"On Change Impact, teams can run a read-only what-if simulation—like moving hosting from Mumbai to Singapore—to see affected answers before making a change. And when a KB file is updated, immutable versioning diffs passages and flags stale approvals cleanly without rewriting history."*
+
+### `1:50 – 2:25` | One-Click Demo Login as Reviewer & Guardrails (`#/review`)
+- **Visual**:
+  1. Click **Sign Out** -> click **Demo Login — Reviewer** (one click, lands straight on `#/review`).
+  2. Click **Q9 (FedRAMP)** (`Insufficient Evidence | High Risk`), type `"no"` into the editor, click **Save & Re-Verify**, and show it stays `Needs Review | High Risk | Unsupported` with **Approve** blocked (note human edits undergo the exact same pipeline, and pressing `?` opens `J`/`K`/`A`/`R`/`E` shortcuts).
+  3. Click **Request Evidence** to create a task, then click **Q2** / a clean verified draft and press **`A`** (or **Approve**) showing auto-advance to the next question.
+- **Voiceover**: *"Switching to Demo Reviewer takes one click and enforces strict RBAC—admin pages are hidden and blocked at the API level. Human edits run through the exact same verifier in the background, so typing an ungrounded 'no' on FedRAMP still stays blocked until you request missing evidence or attest with a written audit reason. Clean items approve in one keystroke with keyboard shortcuts."*
+
+### `2:25 – 2:45` | Format-Preserving Excel Export & Audit Trail (`#/questionnaires` & `#/risk`)
+- **Visual**:
+  1. Switch back to **Demo Login — Admin** -> open **Questionnaires** -> click **Export Approved Excel** (show downloaded `.xlsx`) and **Export Audit CSV**.
+  2. Briefly open **Risk Center** (`#/risk` -> **Audit Log**) showing immutable actor/timestamp lineage (`Answer`, `Document`, `Task`, `User`).
+- **Voiceover**: *"Only approved answers export back into the buyer's original Excel workbook—preserving merged headers, sheets, and column widths, leaving unverified questions blank instead of guessing. Every draft, edit, attestation, and export is recorded in the immutable audit log."*
+
+### `2:45 – 3:00` | Evaluation Results, Honest Limitations & Close
+- **Visual**: Return to **Home** (`#/dashboard`) or slide/README evaluation table (`10/10` unanswerables, `4/4` expired, `9/12` risky claims with `BAAI/bge-small-en-v1.5`, `1.000` commitment precision, `8/36` conservative mock false positives). Click **Reset demo data** to leave the demo clean.
+- **Voiceover**: *"Evaluated on 60 labeled questions using `BAAI/bge-small-en-v1.5`, ProofGuard catches 10/10 unanswerables, 4/4 expired certificates, and 9/12 risky claims with 1.000 commitment precision, trading conservative review flags for zero fabricated approvals. Try it yourself in one click at the live link below."*
