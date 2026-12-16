@@ -23,8 +23,8 @@ Record directly from the live Vercel URL (**<https://proofguard-ai.vercel.app>**
 - **Voiceover**: *"Security questionnaires take teams days because standard RAG drafts look confident even when evidence is missing, expired, or mis-scoped. ProofGuard AI solves that with three hard guarantees: per-claim verification with Python-enforced dates and scope, a non-overridable Commitment Firewall, and Change Impact tracking—all backed by format-preserving Excel export."*
 
 ### `0:20 – 0:40` | One-Click Demo Login as Admin (`#/dashboard`)
-- **Visual**: Click **Demo Login — Admin** (one click, no password typing). Land on **Admin Command Center** (`#/dashboard`).
-- **Voiceover**: *"One click signs into our isolated synthetic CloudDesk demo workspace with scrypt-hashed accounts and HMAC tokens. Immediately the Admin Command Center surfaces what needs attention—unsupported claims, expired evidence, unassigned tasks—plus model and embedding status."*
+- **Visual**: Click **Demo Login — Admin** (one click, no password typing). Land on **Overview** (`#/dashboard`).
+- **Voiceover**: *"One click signs into our isolated synthetic CloudDesk demo workspace with scrypt-hashed accounts and HMAC tokens. Immediately Overview surfaces count-up KPIs, the risk donut, verification pipeline bar, evaluation benchmark chart, and the right-hand Needs Attention and System Telemetry rail."*
 
 ### `0:40 – 1:20` | Questionnaire Run & Claim-Level Verification (`#/questionnaires` -> `#/review`)
 - **Visual**:
@@ -34,14 +34,14 @@ Record directly from the live Vercel URL (**<https://proofguard-ai.vercel.app>**
 
 ### `1:20 – 1:50` | Change Impact: What-If Simulator & Source Re-Upload (`#/impact` & `#/knowledge`)
 - **Visual**:
-  1. Open **Impact** (`#/impact`) -> enter `"Hosting moves from Mumbai to Singapore"` in **What-If Change Simulator** -> click **Run Simulation** -> highlight the `Simulated Only` badge showing dependent residency answers without mutating approvals.
-  2. Open **Knowledge** (`#/knowledge`) -> point out `09_poisoned_vendor_faq.txt` (`1 Injection` badge), click **Metadata & Versions** on `01 Encryption Standard` to show `v1` history and validity dates (and note re-uploading a new version automatically diffs passages and flags affected approvals stale without erasing historical audit records).
+  1. Open **Change Impact** (`#/impact`) -> enter `"Hosting moves from Mumbai to Singapore"` in **What-If Change Simulator** -> click **Run Simulation** -> highlight the `Simulated Only` badge, stacked impact bar, and 3-column **Dependency Lineage Flow** (`Evidence -> Claims -> Answers`) plus **Save Simulation**.
+  2. Open **Knowledge Base** (`#/knowledge`) -> point out `09_poisoned_vendor_faq.txt` (`1 Injection Warn` badge) and document expiry gauges, click **Metadata & Versions** on `01 Encryption Standard` to show its vertical **Version Timeline** and validity dates.
 - **Voiceover**: *"On Change Impact, teams can run a read-only what-if simulation—like moving hosting from Mumbai to Singapore—to see affected answers before making a change. And when a KB file is updated, immutable versioning diffs passages and flags stale approvals cleanly without rewriting history."*
 
 ### `1:50 – 2:25` | One-Click Demo Login as Reviewer & Guardrails (`#/review`)
 - **Visual**:
   1. Click **Sign Out** -> click **Demo Login — Reviewer** (one click, lands straight on `#/review`).
-  2. Click **Q9 (FedRAMP)** (`Insufficient Evidence | High Risk`), type `"no"` into the editor, click **Save & Re-Verify**, and show it stays `Needs Review | High Risk | Unsupported` with **Approve** blocked (note human edits undergo the exact same pipeline, and pressing `?` opens `J`/`K`/`A`/`R`/`E` shortcuts).
+  2. Click **Q9 (FedRAMP)** (`Insufficient Evidence | High Risk`), type `"no"` into the editor, click **Save & Re-Verify**, and show it stays blocked while **History (N)** opens a right-side slide-over timeline of every edit and evidence check (pressing `?` opens `J`/`K`/`A`/`R`/`E` shortcuts, visible in Reviewer's Telemetry drawer too).
   3. Click **Request Evidence** to create a task, then click **Q2** / a clean verified draft and press **`A`** (or **Approve**) showing auto-advance to the next question.
 - **Voiceover**: *"Switching to Demo Reviewer takes one click and enforces strict RBAC—admin pages are hidden and blocked at the API level. Human edits run through the exact same verifier in the background, so typing an ungrounded 'no' on FedRAMP still stays blocked until you request missing evidence or attest with a written audit reason. Clean items approve in one keystroke with keyboard shortcuts."*
 
@@ -52,5 +52,5 @@ Record directly from the live Vercel URL (**<https://proofguard-ai.vercel.app>**
 - **Voiceover**: *"Only approved answers export back into the buyer's original Excel workbook—preserving merged headers, sheets, and column widths, leaving unverified questions blank instead of guessing. Every draft, edit, attestation, and export is recorded in the immutable audit log."*
 
 ### `2:45 – 3:00` | Evaluation Results, Honest Limitations & Close
-- **Visual**: Return to **Home** (`#/dashboard`) or slide/README evaluation table (`10/10` unanswerables, `4/4` expired, `9/12` risky claims with `BAAI/bge-small-en-v1.5`, `1.000` commitment precision, `8/36` conservative mock false positives). Click **Reset demo data** to leave the demo clean.
+- **Visual**: Return to **Overview** (`#/dashboard`) showing **Evaluation: Plain RAG vs ProofGuard** grouped bar chart (`10/10` unanswerables, `4/4` expired, `9/12` risky claims with `BAAI/bge-small-en-v1.5`, `1.000` commitment precision, `8/36` conservative mock false positives). Click **Reset demo data** to leave the demo clean.
 - **Voiceover**: *"Evaluated on 60 labeled questions using `BAAI/bge-small-en-v1.5`, ProofGuard catches 10/10 unanswerables, 4/4 expired certificates, and 9/12 risky claims with 1.000 commitment precision, trading conservative review flags for zero fabricated approvals. Try it yourself in one click at the live link below."*

@@ -22,7 +22,7 @@ export function CardHeader({ children, className = '' }) {
 
 export function CardTitle({ children, className = '' }) {
   return (
-    <div className={`flex items-center gap-2 text-xs font-mono font-semibold uppercase tracking-wider text-foreground ${className}`}>
+    <div className={`min-w-0 flex-1 flex items-center gap-2 text-xs font-mono font-semibold uppercase tracking-wider text-foreground ${className}`}>
       {children}
     </div>
   );

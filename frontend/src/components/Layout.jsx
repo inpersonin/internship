@@ -412,15 +412,15 @@ export default function Layout({
 
   const sidebarBrand = (
     <div className="rounded-lg p-1.5 bg-pop ring-1 ring-border">
-      <div className="rounded bg-card p-3 flex items-center gap-3">
-        <div className="size-10 shrink-0 rounded bg-primary text-primary-foreground flex items-center justify-center">
-          <ProofGuardMark className="size-6" />
+      <div className="rounded bg-card p-2.5 flex items-center gap-2.5">
+        <div className="size-8 xl:size-9 shrink-0 rounded bg-primary text-primary-foreground flex items-center justify-center">
+          <ProofGuardMark className="size-5" />
         </div>
-        <div className="min-w-0">
-          <div className="font-display font-bold text-lg leading-none text-foreground tracking-wide">
+        <div className="min-w-0 flex-1">
+          <div className="font-display font-bold text-sm xl:text-base leading-none text-foreground tracking-wide truncate">
             PROOFGUARD
           </div>
-          <div className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground mt-1">
+          <div className="text-[10px] font-mono uppercase tracking-widest text-muted-foreground mt-1 truncate">
             Evidence OS
           </div>
         </div>
