@@ -237,6 +237,7 @@ export const FlowMap = React.memo(function FlowMap({
   emptyTitle = 'No dependency links matched',
 }) {
   const [hoverAnsId, setHoverAnsId] = useState('');
+  const [hoverDocLabel, setHoverDocLabel] = useState('');
 
   const { docs, claims, ansList, extraDocs, extraClaims, extraAns } = useMemo(() => {
     const docNames = [];
@@ -249,25 +250,30 @@ export const FlowMap = React.memo(function FlowMap({
       }
     });
 
-    const ansNodes = answers.slice(0, maxNodes).map((a) => ({
-      id: a.answer_id,
-      label: `Q${a.question_index}: ${String(a.question_text || '').slice(0, 42)}`,
-      risk: a.projected_risk || 'HIGH',
-      docTitles: new Set(
-        (a.dependent_claims || [])
-          .map((c) => c.doc_title)
-          .filter(Boolean)
-      ),
-    }));
+    const ansNodes = answers.slice(0, maxNodes).map((a) => {
+      const docTitles = new Set();
+      (a.dependent_claims || []).forEach((c) => {
+        if (c.doc_title) docTitles.add(c.doc_title);
+        const m = docNames.find((d) => String(c.reason || '').includes(d.label));
+        if (m) docTitles.add(m.label);
+      });
+      return {
+        id: a.answer_id,
+        label: `Q${a.question_index}: ${String(a.question_text || '').slice(0, 42)}`,
+        risk: a.projected_risk || 'HIGH',
+        docTitles,
+      };
+    });
 
     const claimNodes = [];
     answers.forEach((a) => {
       (a.dependent_claims || []).forEach((cl, idx) => {
+        const matchedDoc = docNames.find((d) => String(cl.reason || '').includes(d.label));
         claimNodes.push({
-          id: cl.id || `${a.answer_id}-${idx}`,
+          id: cl.id || cl.claim_id || `${a.answer_id}-${idx}`,
           label: String(cl.claim_text || '').slice(0, 48),
           ansId: a.answer_id,
-          docTitle: cl.doc_title || '',
+          docTitle: cl.doc_title || matchedDoc?.label || '',
         });
       });
     });
@@ -289,6 +295,7 @@ export const FlowMap = React.memo(function FlowMap({
   const pitch = cardH + gapH;
   const svgHeight = headerOffset + rowsCount * pitch;
   const yCenter = (i) => headerOffset + cardH / 2 + i * pitch;
+  const hasHover = Boolean(hoverAnsId || hoverDocLabel);
 
   return (
     <ChartContainer loading={loading} isEmpty={!docs.length && !ansList.length} emptyTitle={emptyTitle}>
@@ -299,15 +306,22 @@ export const FlowMap = React.memo(function FlowMap({
             1. Source Evidence
           </div>
           <div className="space-y-2">
-            {docs.map((d) => (
-              <div
-                key={d.id}
-                className="h-[56px] flex flex-col justify-center bg-accent border border-primary/45 rounded px-3 relative"
-              >
-                <div className="font-medium text-foreground truncate">{d.label}</div>
-                {d.sub && <div className="text-[11px] font-mono text-muted-foreground truncate">{d.sub}</div>}
-              </div>
-            ))}
+            {docs.map((d) => {
+              const active = hoverDocLabel === d.label;
+              return (
+                <div
+                  key={d.id}
+                  onMouseEnter={() => setHoverDocLabel(d.label)}
+                  onMouseLeave={() => setHoverDocLabel('')}
+                  className={`h-[56px] flex flex-col justify-center bg-accent border rounded px-3 relative transition-colors ${
+                    active ? 'border-primary bg-primary/10' : 'border-primary/45'
+                  }`}
+                >
+                  <div className="font-medium text-foreground truncate">{d.label}</div>
+                  {d.sub && <div className="text-[11px] font-mono text-muted-foreground truncate">{d.sub}</div>}
+                </div>
+              );
+            })}
           </div>
           {extraDocs > 0 && (
             <div className="text-[11px] font-mono text-muted-foreground mt-2">+{extraDocs} more sources</div>
@@ -322,30 +336,26 @@ export const FlowMap = React.memo(function FlowMap({
           className="hidden md:block w-[52px] shrink-0 overflow-visible"
         >
           <defs>
-            <linearGradient id="pg-flow-ev-cl" x1="0" y1="0" x2="1" y2="0">
+            <linearGradient id="pg-flow-ev-cl" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="52" y2="0">
               <stop offset="0%" stopColor="var(--color-primary)" />
               <stop offset="100%" stopColor="var(--color-warning)" />
             </linearGradient>
           </defs>
           {claims.map((c, ci) => {
-            const srcIdx = Math.max(
-              0,
-              docs.findIndex((d) => d.label === c.docTitle)
-            );
-            const fallbackSrc = ci % Math.max(1, docs.length);
-            const di = c.docTitle ? srcIdx : fallbackSrc;
             if (docs.length === 0) return null;
+            const foundIdx = c.docTitle ? docs.findIndex((d) => d.label === c.docTitle) : -1;
+            const di = foundIdx >= 0 ? foundIdx : ci % docs.length;
             const y1 = yCenter(di);
             const y2 = yCenter(ci);
-            const active = hoverAnsId && hoverAnsId === c.ansId;
+            const active = (hoverAnsId && hoverAnsId === c.ansId) || (hoverDocLabel && docs[di]?.label === hoverDocLabel);
             return (
               <g key={`l1-${c.id}`}>
                 <path
                   d={`M 0 ${y1} C 26 ${y1}, 26 ${y2}, 52 ${y2}`}
                   fill="none"
                   stroke="url(#pg-flow-ev-cl)"
-                  strokeWidth={active ? 2.4 : 1.5}
-                  strokeOpacity={hoverAnsId ? (active ? 0.95 : 0.25) : 0.65}
+                  strokeWidth={active ? 2.4 : 1.75}
+                  strokeOpacity={hasHover ? (active ? 0.95 : 0.22) : 0.72}
                 />
                 <circle cx="2" cy={y1} r="2.8" fill="var(--color-primary)" />
                 <circle cx="50" cy={y2} r="2.8" fill="var(--color-warning)" />
@@ -361,7 +371,7 @@ export const FlowMap = React.memo(function FlowMap({
           </div>
           <div className="space-y-2">
             {claims.map((c) => {
-              const active = hoverAnsId === c.ansId;
+              const active = (hoverAnsId && hoverAnsId === c.ansId) || (hoverDocLabel && c.docTitle === hoverDocLabel);
               return (
                 <div
                   key={c.id}
@@ -392,7 +402,7 @@ export const FlowMap = React.memo(function FlowMap({
           className="hidden md:block w-[52px] shrink-0 overflow-visible"
         >
           <defs>
-            <linearGradient id="pg-flow-cl-ans" x1="0" y1="0" x2="1" y2="0">
+            <linearGradient id="pg-flow-cl-ans" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="52" y2="0">
               <stop offset="0%" stopColor="var(--color-warning)" />
               <stop offset="100%" stopColor="var(--color-destructive)" />
             </linearGradient>
@@ -403,15 +413,15 @@ export const FlowMap = React.memo(function FlowMap({
             const ai = matchedAnsIdx >= 0 ? matchedAnsIdx : ci % ansList.length;
             const y1 = yCenter(ci);
             const y2 = yCenter(ai);
-            const active = hoverAnsId && hoverAnsId === c.ansId;
+            const active = (hoverAnsId && hoverAnsId === c.ansId) || (hoverDocLabel && c.docTitle === hoverDocLabel);
             return (
               <g key={`l2-${c.id}`}>
                 <path
                   d={`M 0 ${y1} C 26 ${y1}, 26 ${y2}, 52 ${y2}`}
                   fill="none"
                   stroke="url(#pg-flow-cl-ans)"
-                  strokeWidth={active ? 2.4 : 1.5}
-                  strokeOpacity={hoverAnsId ? (active ? 0.95 : 0.25) : 0.65}
+                  strokeWidth={active ? 2.4 : 1.75}
+                  strokeOpacity={hasHover ? (active ? 0.95 : 0.22) : 0.72}
                 />
                 <circle cx="2" cy={y1} r="2.8" fill="var(--color-warning)" />
                 <circle cx="50" cy={y2} r="2.8" fill="var(--color-destructive)" />
@@ -427,7 +437,8 @@ export const FlowMap = React.memo(function FlowMap({
           </div>
           <div className="space-y-2">
             {ansList.map((a) => {
-              const active = hoverAnsId === a.id;
+              const active =
+                (hoverAnsId && hoverAnsId === a.id) || (hoverDocLabel && a.docTitles?.has(hoverDocLabel));
               return (
                 <div
                   key={a.id}
