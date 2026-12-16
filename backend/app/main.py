@@ -646,6 +646,157 @@ def get_bootstrap(ctx: RequestContext = Depends(get_request_context)) -> dict:
     }
 
 
+def _load_eval_summary() -> Optional[dict]:
+    """Read real evaluation benchmark summary from disk (never fabricated)."""
+    eval_path = Path(__file__).resolve().parents[2] / "evaluation" / "eval_results.json"
+    if not eval_path.exists():
+        return None
+    try:
+        raw = json.loads(eval_path.read_text(encoding="utf-8"))
+        return {
+            "mode": raw.get("mode"),
+            "embedding_backend": raw.get("embedding_backend"),
+            "embedding_model": raw.get("embedding_model"),
+            "total_questions": raw.get("total_questions"),
+            "baseline_plain_rag": raw.get("baseline_plain_rag"),
+            "proofguard_full_pipeline": raw.get("proofguard_full_pipeline"),
+        }
+    except Exception:
+        return None
+
+
+@app.get("/api/analytics/overview")
+def get_analytics_overview(
+    ctx: RequestContext = Depends(get_request_context),
+) -> dict:
+    """Strictly additive read-only analytics aggregates for the dashboard visualizations."""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT status, COUNT(*) AS cnt
+                FROM claims
+                WHERE org_id = %s
+                GROUP BY status
+                """,
+                (ctx.org_id,),
+            )
+            claim_statuses = {r["status"]: r["cnt"] for r in (cur.fetchall() or [])}
+
+            cur.execute(
+                """
+                SELECT answer_status, COUNT(*) AS cnt
+                FROM answers
+                WHERE org_id = %s
+                GROUP BY answer_status
+                """,
+                (ctx.org_id,),
+            )
+            answer_statuses = {r["answer_status"]: r["cnt"] for r in (cur.fetchall() or [])}
+
+            cur.execute(
+                """
+                SELECT sheet_name, risk_level, COUNT(*) AS cnt
+                FROM answers
+                WHERE org_id = %s
+                GROUP BY sheet_name, risk_level
+                ORDER BY sheet_name ASC
+                """,
+                (ctx.org_id,),
+            )
+            topic_map: dict[str, dict[str, int]] = {}
+            for r in cur.fetchall() or []:
+                topic = r.get("sheet_name") or "General"
+                bucket = topic_map.setdefault(topic, {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0})
+                bucket[r["risk_level"]] = r["cnt"]
+            topic_risk_matrix = [{"topic": k, "counts": v} for k, v in topic_map.items()]
+
+            cur.execute(
+                """
+                SELECT
+                    DATE(created_at)::text AS day,
+                    COUNT(*) FILTER (WHERE decision = 'APPROVED') AS approvals,
+                    COUNT(*) FILTER (WHERE decision = 'REJECTED') AS rejections
+                FROM approvals
+                WHERE org_id = %s AND created_at >= NOW() - INTERVAL '30 days'
+                GROUP BY DATE(created_at)
+                ORDER BY day ASC
+                """,
+                (ctx.org_id,),
+            )
+            approvals_daily = cur.fetchall() or []
+
+            cur.execute(
+                """
+                SELECT
+                    COALESCE(commitment_details->>'commitment_type', 'OTHER') AS commitment_type,
+                    COALESCE(commitment_details->>'recommended_reviewer', 'legal') AS recommended_reviewer,
+                    COUNT(*) AS cnt
+                FROM claims
+                WHERE org_id = %s AND is_commitment = TRUE
+                GROUP BY commitment_type, recommended_reviewer
+                ORDER BY cnt DESC
+                """,
+                (ctx.org_id,),
+            )
+            comm_rows = cur.fetchall() or []
+
+            cur.execute(
+                """
+                SELECT status, priority, COUNT(*) AS cnt
+                FROM tasks
+                WHERE org_id = %s
+                GROUP BY status, priority
+                """,
+                (ctx.org_id,),
+            )
+            task_rows = cur.fetchall() or []
+
+            cur.execute(
+                """
+                SELECT
+                    d.id::text AS id, d.title, d.category,
+                    dv.effective_date, dv.expiry_date, dv.validity_period, dv.scope_tag
+                FROM documents d
+                JOIN document_versions dv ON dv.id = d.current_version_id
+                WHERE d.org_id = %s AND d.doc_kind = 'knowledge_base'
+                ORDER BY dv.expiry_date ASC NULLS LAST
+                LIMIT 30
+                """,
+                (ctx.org_id,),
+            )
+            doc_freshness = cur.fetchall() or []
+
+    by_type: dict[str, int] = {}
+    by_rev: dict[str, int] = {}
+    for c in comm_rows:
+        t = c.get("commitment_type") or "OTHER"
+        rv = c.get("recommended_reviewer") or "legal"
+        by_type[t] = by_type.get(t, 0) + int(c["cnt"])
+        by_rev[rv] = by_rev.get(rv, 0) + int(c["cnt"])
+
+    task_by_status: dict[str, int] = {}
+    task_by_priority: dict[str, int] = {}
+    for tr in task_rows:
+        st = tr.get("status") or "OPEN"
+        pr = tr.get("priority") or "MEDIUM"
+        task_by_status[st] = task_by_status.get(st, 0) + int(tr["cnt"])
+        task_by_priority[pr] = task_by_priority.get(pr, 0) + int(tr["cnt"])
+
+    return {
+        "org_id": ctx.org_id,
+        "claim_statuses": claim_statuses,
+        "answer_statuses": answer_statuses,
+        "topic_risk_matrix": topic_risk_matrix,
+        "approvals_daily": approvals_daily,
+        "commitments_by_type": [{"commitment_type": k, "count": v} for k, v in sorted(by_type.items(), key=lambda x: -x[1])],
+        "commitments_by_reviewer": [{"recommended_reviewer": k, "count": v} for k, v in sorted(by_rev.items(), key=lambda x: -x[1])],
+        "task_summary": {"by_status": task_by_status, "by_priority": task_by_priority},
+        "document_freshness": doc_freshness,
+        "evaluation": _load_eval_summary(),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Background Jobs Endpoints
 # ---------------------------------------------------------------------------
