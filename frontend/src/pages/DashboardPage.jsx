@@ -89,21 +89,6 @@ export default function DashboardPage({ user, navigate, pushToast }) {
     }
   }
 
-  if (loading && !data) {
-    return (
-      <PageFrame title="Overview" description="Loading workspace metrics..." icon={HomeIcon}>
-        <Skeleton rows={6} variant="grid" />
-      </PageFrame>
-    );
-  }
-  if (error && !data) {
-    return (
-      <PageFrame title="Overview" description="Failed to load metrics" icon={HomeIcon}>
-        <ErrorPanel message={error} onRetry={refresh} />
-      </PageFrame>
-    );
-  }
-
   const metrics = data?.metrics || {};
   const riskDist = metrics.risk_distribution || { LOW: 0, MEDIUM: 0, HIGH: 0, CRITICAL: 0 };
   const analytics = analyticsRes.data;
@@ -284,6 +269,21 @@ export default function DashboardPage({ user, navigate, pushToast }) {
         ]
       : []),
   ];
+
+  if (loading && !data) {
+    return (
+      <PageFrame title="Overview" description="Loading workspace metrics..." icon={HomeIcon}>
+        <Skeleton rows={6} variant="grid" />
+      </PageFrame>
+    );
+  }
+  if (error && !data) {
+    return (
+      <PageFrame title="Overview" description="Failed to load metrics" icon={HomeIcon}>
+        <ErrorPanel message={error} onRetry={refresh} />
+      </PageFrame>
+    );
+  }
 
   return (
     <PageFrame
