@@ -1,11 +1,8 @@
 {
+  "private": true,
   "scripts": {
     "dev": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
     "preview": "npm --prefix frontend run preview"
-  },
-  "dependencies": {
-    "@neon/config": "^1.14.20",
-    "@neon/env": "^2.1.23"
   }
 }
