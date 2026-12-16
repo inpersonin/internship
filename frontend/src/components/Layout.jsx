@@ -418,16 +418,16 @@ export default function Layout({
   const leftAsideRef = useRef(null);
   const asideBottomRef = useRef(680);
 
+  const isAdmin = user?.role === 'admin';
+  const counts = summary?.counts || {};
+  const showDesktopRail = !DENSE_ROUTES.has(route.page);
+  const isLeftCollapsed = manualCollapsed || scrollCollapsed;
+
   const dashSnapRes = useResource(
     user ? `dashboard:${user.org_id}` : null,
     (signal) => apiRequest('/api/dashboard', { signal }),
     { enabled: Boolean(user && (!isAdmin || railDrawerOpen)), staleTimeMs: 15000 }
   );
-
-  const isAdmin = user?.role === 'admin';
-  const counts = summary?.counts || {};
-  const showDesktopRail = !DENSE_ROUTES.has(route.page);
-  const isLeftCollapsed = manualCollapsed || scrollCollapsed;
 
   useEffect(() => {
     if (!isLeftCollapsed && leftAsideRef.current) {
