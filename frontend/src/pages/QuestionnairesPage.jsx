@@ -180,18 +180,8 @@ export function QuestionnairesPage({ pushToast }) {
     }
   }
 
-  return (
-    <PageFrame
-      title="Questionnaires"
-      description="Upload security questionnaires, run parallel verification jobs, and export workbooks"
-      icon={ClipboardListIcon}
-      actions={
-        <Button variant="secondary" size="sm" onClick={qRes.refresh} loading={qRes.validating}>
-          <RefreshIcon className="size-3.5" />
-          <span>Refresh</span>
-        </Button>
-      }
-    >
+  const topBand = (
+    <>
       {/* Upload Form */}
       <DashboardCard title="Upload Questionnaire" intent="default" addon={<UploadIcon className="size-4 text-muted-foreground" />}>
         <form onSubmit={handleUpload} className="space-y-4">
@@ -291,7 +281,7 @@ export function QuestionnairesPage({ pushToast }) {
 
       {/* Questionnaire Cards Grid */}
       {questionnaires.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className={`grid grid-cols-1 gap-4 ${questionnaires.length > 1 ? 'md:grid-cols-2' : ''}`}>
           {questionnaires.map((q) => {
             const isSel = selectedQ?.id === q.id;
             const inRev = Number(q.needs_review_count || 0) + Number(q.drafted_count || 0);
@@ -336,8 +326,23 @@ export function QuestionnairesPage({ pushToast }) {
           })}
         </div>
       )}
+    </>
+  );
 
-      {/* Selected Questionnaire Workspace Controls */}
+  return (
+    <PageFrame
+      title="Questionnaires"
+      description="Upload security questionnaires, run parallel verification jobs, and export workbooks"
+      icon={ClipboardListIcon}
+      topBand={topBand}
+      actions={
+        <Button variant="secondary" size="sm" onClick={qRes.refresh} loading={qRes.validating}>
+          <RefreshIcon className="size-3.5" />
+          <span>Refresh</span>
+        </Button>
+      }
+    >
+      {/* Selected Questionnaire Workspace Controls (Full Width Below Top Band) */}
       {selectedQ && (
         <DashboardCard title={`Run & Export: ${selectedQ.title}`} intent="default">
           <div className="space-y-4">

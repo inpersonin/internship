@@ -178,12 +178,8 @@ export function ImpactPage({ user, pushToast, onUnsavedSimChange }) {
     }
   }
 
-  return (
-    <PageFrame
-      title="Change Impact"
-      description="Track observed policy updates that stale approvals and simulate hypothetical changes"
-      icon={GitBranchIcon}
-    >
+  const topBand = (
+    <>
       {/* 1. Observed Policy Version Upload */}
       <DashboardCard title="1. Upload Updated Policy Version" intent="default" addon={<StatusChip status="OBSERVED" />}>
         <form onSubmit={handleVersionUpload} className="space-y-4">
@@ -254,7 +250,7 @@ export function ImpactPage({ user, pushToast, onUnsavedSimChange }) {
         </form>
       </DashboardCard>
 
-      {/* 2. What-If Change Simulator */}
+      {/* 2. What-If Change Simulator Controls */}
       <DashboardCard title="2. What-If Change Simulator" intent="default" addon={<StatusChip status="SIMULATED" />}>
         <form onSubmit={runSimulation} className="space-y-4">
           <div className="text-xs font-mono text-muted-foreground">
@@ -315,12 +311,27 @@ export function ImpactPage({ user, pushToast, onUnsavedSimChange }) {
             </Button>
           </div>
         </form>
+      </DashboardCard>
+    </>
+  );
 
-        {simResult && (
-          <div className="mt-4 bg-accent border border-primary/50 rounded-lg p-4 space-y-4">
+  return (
+    <PageFrame
+      title="Change Impact"
+      description="Track observed policy updates that stale approvals and simulate hypothetical changes"
+      icon={GitBranchIcon}
+      topBand={topBand}
+    >
+      {/* Full-Width Simulation Results Below Top Band */}
+      {simResult && (
+        <DashboardCard
+          title="Simulation Impact Results"
+          intent="default"
+          addon={<StatusChip status="SIMULATED" />}
+        >
+          <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <StatusChip status="SIMULATED" />
                 <span className="text-xs font-mono text-foreground/90">{simResult.notice}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -433,8 +444,8 @@ export function ImpactPage({ user, pushToast, onUnsavedSimChange }) {
               </div>
             )}
           </div>
-        )}
-      </DashboardCard>
+        </DashboardCard>
+      )}
 
       {/* 3. Saved What-If Simulations */}
       <DashboardCard

@@ -147,7 +147,7 @@ export default function DashboardPage({ user, navigate, pushToast }) {
   const freshnessItems = useMemo(() => {
     const docs = analytics?.document_freshness || (Array.isArray(docsFallbackRes.data) ? docsFallbackRes.data : []);
     const now = new Date();
-    return docs.slice(0, 8).map((d) => {
+    return docs.slice(0, 5).map((d) => {
       const exp = d.expiry_date ? new Date(d.expiry_date) : null;
       const daysLeft = exp ? Math.ceil((exp.getTime() - now.getTime()) / 86400000) : null;
       const tone =
@@ -285,41 +285,8 @@ export default function DashboardPage({ user, navigate, pushToast }) {
     );
   }
 
-  return (
-    <PageFrame
-      title={isAdmin ? 'Overview' : 'Reviewer Overview'}
-      description={`Workspace ${user?.org_id} · ${totalQ} questionnaire items · ${metrics.kb_documents ?? 0} KB docs`}
-      icon={HomeIcon}
-      actions={
-        <>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={validating}
-            onClick={() => {
-              refresh();
-              analyticsRes.refresh();
-            }}
-          >
-            <RefreshIcon className="size-3.5" />
-            <span>Refresh</span>
-          </Button>
-          {isAdmin && user?.org_id === 'demo' && (
-            <Button variant="warning" size="sm" onClick={() => setResetConfirmOpen(true)}>
-              Reset demo data
-            </Button>
-          )}
-          <a
-            href="#/review"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 text-xs rounded-md font-mono font-medium inline-flex items-center justify-center gap-2 transition-colors bg-primary hover:bg-primary/90 text-primary-foreground"
-          >
-            Open Review Queue
-          </a>
-        </>
-      }
-    >
+  const topBand = (
+    <>
       {/* Stat Cards Row */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 animate-pg-enter">
         <StatCard
@@ -392,7 +359,7 @@ export default function DashboardPage({ user, navigate, pushToast }) {
       </section>
 
       {/* Primary Charts Row */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
         <DashboardCard title="Risk Distribution" intent="default">
           <RingProgress
             ariaLabel="Question risk distribution donut chart"
@@ -437,9 +404,47 @@ export default function DashboardPage({ user, navigate, pushToast }) {
           </div>
         </DashboardCard>
       </section>
+    </>
+  );
 
-      {/* Time Series + Freshness + Topic Heatmap */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+  return (
+    <PageFrame
+      title={isAdmin ? 'Overview' : 'Reviewer Overview'}
+      description={`Workspace ${user?.org_id} · ${totalQ} questionnaire items · ${metrics.kb_documents ?? 0} KB docs`}
+      icon={HomeIcon}
+      topBand={topBand}
+      actions={
+        <>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={validating}
+            onClick={() => {
+              refresh();
+              analyticsRes.refresh();
+            }}
+          >
+            <RefreshIcon className="size-3.5" />
+            <span>Refresh</span>
+          </Button>
+          {isAdmin && user?.org_id === 'demo' && (
+            <Button variant="warning" size="sm" onClick={() => setResetConfirmOpen(true)}>
+              Reset demo data
+            </Button>
+          )}
+          <a
+            href="#/review"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 text-xs rounded-md font-mono font-medium inline-flex items-center justify-center gap-2 transition-colors bg-primary hover:bg-primary/90 text-primary-foreground"
+          >
+            Open Review Queue
+          </a>
+        </>
+      }
+    >
+      {/* Activity + Commitments Row (Full Width Below Top Band) */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
         <DashboardCard
           title="Review & Approval Activity"
           addon={<Badge variant="neutral">{activityPeriod === 'week' ? '7D' : '30D'}</Badge>}
@@ -462,18 +467,30 @@ export default function DashboardPage({ user, navigate, pushToast }) {
           />
         </DashboardCard>
 
-        <DashboardCard title="Evidence Freshness Timeline" intent="default">
-          <TimelineChart
-            items={freshnessItems}
-            loading={analyticsRes.loading && docsFallbackRes.loading}
-            emptyTitle="No dated KB documents"
-            emptyDescription="Upload policy documents or set expiry dates in Knowledge Base to track freshness."
-          />
+        <DashboardCard title="Commitments & Topic Risk" intent="warning">
+          <div className="space-y-4">
+            <BarChart
+              data={commitmentsChartData}
+              series={[{ key: 'value', label: 'Flags', tone: 'warning' }]}
+              orientation="horizontal"
+              loading={analyticsRes.loading && !analytics}
+              emptyTitle="No commitment flags recorded"
+              emptyDescription="Commitment firewall findings by category (SLA, Legal, Security) appear here."
+            />
+            {(analytics?.topic_risk_matrix || []).length > 0 && (
+              <div className="pt-2 border-t border-border">
+                <div className="text-[11px] font-mono uppercase text-muted-foreground mb-2">
+                  Topic × Risk Matrix
+                </div>
+                <HeatmapGrid rows={analytics.topic_risk_matrix} />
+              </div>
+            )}
+          </div>
         </DashboardCard>
       </section>
 
-      {/* Evaluation Benchmark + Commitments + Topic Heatmap */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Evaluation Benchmark + Evidence Freshness Row */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
         <DashboardCard
           title="Evaluation: Plain RAG vs ProofGuard"
           intent="success"
@@ -502,34 +519,23 @@ export default function DashboardPage({ user, navigate, pushToast }) {
           </div>
         </DashboardCard>
 
-        <DashboardCard title="Commitments & Topic Risk" intent="warning">
-          <div className="space-y-4">
-            <BarChart
-              data={commitmentsChartData}
-              series={[{ key: 'value', label: 'Flags', tone: 'warning' }]}
-              orientation="horizontal"
-              loading={analyticsRes.loading && !analytics}
-              emptyTitle="No commitment flags recorded"
-              emptyDescription="Commitment firewall findings by category (SLA, Legal, Security) appear here."
-            />
-            {(analytics?.topic_risk_matrix || []).length > 0 && (
-              <div className="pt-2 border-t border-border">
-                <div className="text-[11px] font-mono uppercase text-muted-foreground mb-2">
-                  Topic × Risk Matrix
-                </div>
-                <HeatmapGrid rows={analytics.topic_risk_matrix} />
-              </div>
-            )}
-          </div>
+        <DashboardCard title="Evidence Freshness Timeline" intent="default">
+          <TimelineChart
+            items={freshnessItems}
+            loading={analyticsRes.loading && docsFallbackRes.loading}
+            emptyTitle="No dated KB documents"
+            emptyDescription="Upload policy documents or set expiry dates in Knowledge Base to track freshness."
+          />
         </DashboardCard>
       </section>
 
       {/* Needs Attention Action Cards */}
       <DashboardCard title="Actionable Queue Links" intent="default">
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-          {attentionItems.map((item) => {
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {attentionItems.map((item, idx) => {
             const href = `#${item.to}`;
             const openNew = item.to.startsWith('/review');
+            const spanHero = attentionItems.length % 4 === 3 && idx === 0 ? 'sm:col-span-2 xl:col-span-2' : '';
             return (
               <a
                 key={item.label}
@@ -541,7 +547,7 @@ export default function DashboardPage({ user, navigate, pushToast }) {
                   e.preventDefault();
                   navigate(item.to);
                 }}
-                className="block text-left bg-accent hover:bg-pop border border-border hover:border-primary/60 rounded p-3.5 space-y-2 transition-colors cursor-pointer"
+                className={`block text-left bg-accent hover:bg-pop border border-border hover:border-primary/60 rounded p-3.5 space-y-2 transition-colors cursor-pointer ${spanHero}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-mono font-semibold text-foreground">{item.label}</span>

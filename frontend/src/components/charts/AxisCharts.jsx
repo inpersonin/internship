@@ -253,27 +253,47 @@ export const BarChart = React.memo(function BarChart({
           </div>
         </div>
       ) : (
-        <div role="img" aria-label={ariaLabel} className="space-y-2.5">
+        <div role="img" aria-label={ariaLabel} className="space-y-3">
           {data.map((d, i) => (
-            <div key={d.label || i} className="space-y-1">
-              <div className="flex items-center justify-between gap-2 text-xs font-mono">
-                <span className="text-foreground/90 truncate">{d.label}</span>
-                <span className="text-muted-foreground shrink-0">
-                  {series.map((s) => `${series.length > 1 ? `${s.label}: ` : ''}${d[s.key] ?? 0}${unit}`).join(' · ')}
-                </span>
-              </div>
-              <div className="space-y-1">
+            <div key={d.label || i} className="space-y-1.5 min-w-0">
+              {series.length > 1 ? (
+                <div className="text-xs font-mono text-foreground/95 font-medium break-words">
+                  {d.label}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 text-xs font-mono min-w-0">
+                  <span className="text-foreground/90 truncate min-w-0">{d.label}</span>
+                  <span className="text-muted-foreground shrink-0 tabular-nums">
+                    {`${d[series[0].key] ?? 0}${unit}`}
+                  </span>
+                </div>
+              )}
+              <div className="space-y-1.5">
                 {series.map((s) => {
                   const val = Number(d[s.key] || 0);
                   const pct = Math.min(100, Math.max(val > 0 ? 4 : 0, Math.round((val / max) * 100)));
                   const color = resolveToneColor(d.tone || s.tone || s.color);
                   return (
-                    <div key={s.key} className="h-2.5 w-full rounded bg-secondary overflow-hidden border border-border">
-                      <div
-                        className="h-full transition-all duration-300"
-                        style={{ width: `${pct}%`, backgroundColor: color }}
-                        aria-label={`${d.label} ${s.label}: ${val}${unit}`}
-                      />
+                    <div key={s.key} className="flex items-center gap-2 min-w-0">
+                      {series.length > 1 && (
+                        <span
+                          className="size-2 rounded-[1.5px] shrink-0"
+                          style={{ backgroundColor: color }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="h-2.5 flex-1 min-w-0 rounded bg-secondary overflow-hidden border border-border">
+                        <div
+                          className="h-full transition-all duration-300"
+                          style={{ width: `${pct}%`, backgroundColor: color }}
+                          aria-label={`${d.label} ${s.label}: ${val}${unit}`}
+                        />
+                      </div>
+                      {series.length > 1 && (
+                        <span className="text-[11px] font-mono text-foreground/90 shrink-0 w-10 text-right tabular-nums">
+                          {val}{unit}
+                        </span>
+                      )}
                     </div>
                   );
                 })}

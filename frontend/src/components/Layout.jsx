@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest } from '../api/client.js';
 import { prefetchResource, useResource } from '../hooks/useResource.js';
 import { toHashHref } from '../hooks/useHashRoute.js';
@@ -18,6 +18,8 @@ import {
   HomeIcon,
   Kbd,
   MenuIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
   ProofGuardMark,
   QueueIcon,
   ShieldAlertIcon,
@@ -26,7 +28,8 @@ import {
 } from './ui.jsx';
 import { RingProgress, SegmentedBar } from './charts/index.js';
 
-const DENSE_ROUTES = new Set(['review', 'risk', 'knowledge']);
+const DENSE_ROUTES = new Set(['review', 'risk', 'knowledge', 'users']);
+const LayoutContext = createContext(null);
 
 function prefetchRoute(id, orgId) {
   switch (id) {
@@ -63,10 +66,27 @@ function prefetchRoute(id, orgId) {
   }
 }
 
-export function PageFrame({ title, description, icon: Icon, actions, children }) {
+export function PageFrame({ title, description, icon: Icon, actions, topBand, children }) {
+  const ctx = useContext(LayoutContext);
+  const showInlineRightRail = Boolean(ctx?.showDesktopRail && !ctx?.rightRailCollapsed && topBand);
+  const showHeaderRailTrigger =
+    Boolean(ctx) && (!ctx.showDesktopRail || ctx.rightRailCollapsed);
+
   return (
     <div className="flex flex-col relative w-full gap-1.5 min-h-full">
       <header className="flex flex-wrap items-center gap-3 px-4 md:px-6 py-3.5 md:py-5 ring-2 ring-pop bg-background rounded-t-lg sticky top-14 lg:top-0 z-20">
+        {ctx?.isLeftCollapsed && (
+          <button
+            type="button"
+            onClick={ctx.handleExpandLeft}
+            title={ctx.scrollCollapsed ? 'Open navigation menu' : 'Expand sidebar'}
+            aria-label={ctx.scrollCollapsed ? 'Open navigation menu' : 'Expand sidebar'}
+            className="hidden lg:inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded border border-border bg-accent hover:bg-secondary text-foreground text-xs font-mono cursor-pointer shrink-0 transition-colors"
+          >
+            <PanelLeftOpenIcon className="size-4" />
+            <span className="hidden xl:inline">{ctx.scrollCollapsed ? 'Menu' : 'Sidebar'}</span>
+          </button>
+        )}
         {Icon && (
           <div className="rounded bg-primary text-primary-foreground size-8 md:size-10 flex items-center justify-center shrink-0">
             <Icon className="size-4 md:size-5" />
@@ -80,9 +100,35 @@ export function PageFrame({ title, description, icon: Icon, actions, children })
             <p className="text-xs font-mono text-muted-foreground mt-1 truncate">{description}</p>
           )}
         </div>
-        {actions && <div className="flex flex-wrap items-center gap-2 ml-auto">{actions}</div>}
+        {(actions || showHeaderRailTrigger) && (
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            {actions}
+            {showHeaderRailTrigger && (
+              <Button
+                size="sm"
+                variant="secondary"
+                className="hidden lg:inline-flex"
+                onClick={ctx.openRailDrawer}
+              >
+                <BellIcon className="size-3.5" />
+                <span>Telemetry &amp; Alerts</span>
+                {ctx.attentionBadgeCount > 0 && <Badge variant="warning">{ctx.attentionBadgeCount}</Badge>}
+              </Button>
+            )}
+          </div>
+        )}
       </header>
       <div className="min-h-full flex-1 flex flex-col gap-6 px-3 sm:px-4 md:px-6 py-5 md:py-7 ring-2 ring-pop bg-background rounded-b-lg">
+        {topBand && (
+          showInlineRightRail ? (
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+              <div className="xl:col-span-8 min-w-0 flex flex-col gap-5">{topBand}</div>
+              <aside className="hidden xl:block xl:col-span-4 min-w-0">{ctx.rightRailNode}</aside>
+            </div>
+          ) : (
+            <div className="w-full flex flex-col gap-5">{topBand}</div>
+          )
+        )}
         {children}
       </div>
     </div>
@@ -142,7 +188,7 @@ function SidebarNav({ groups, currentPage, counts, orgId, onSelect }) {
   );
 }
 
-function RightRail({ user, summary, health, dashboardMetrics, onNavigate }) {
+function RightRail({ user, summary, health, dashboardMetrics, onNavigate, onCollapseRightRail }) {
   const counts = summary?.counts || {};
   const activeJobs = summary?.active_jobs || [];
   const isAdmin = user?.role === 'admin';
@@ -205,18 +251,31 @@ function RightRail({ user, summary, health, dashboardMetrics, onNavigate }) {
   const riskDist = dashboardMetrics?.risk_distribution || {};
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* System Telemetry Widget (replaces template clock) */}
       <DashboardCard
         title="System Telemetry"
         intent={embReady ? 'success' : 'warning'}
         addon={
-          <Badge variant={embReady ? 'success' : 'warning'}>
-            {health?.status === 'ok' ? (embReady ? 'READY' : 'WARMING') : 'PROBE'}
-          </Badge>
+          <div className="flex items-center gap-1.5">
+            <Badge variant={embReady ? 'success' : 'warning'}>
+              {health?.status === 'ok' ? (embReady ? 'READY' : 'WARMING') : 'PROBE'}
+            </Badge>
+            {onCollapseRightRail && (
+              <button
+                type="button"
+                onClick={onCollapseRightRail}
+                title="Hide Telemetry & Alerts sidebar"
+                aria-label="Hide Telemetry sidebar"
+                className="text-[10px] font-mono text-muted-foreground hover:text-foreground px-1.5 py-0.5 rounded border border-border bg-accent cursor-pointer"
+              >
+                Hide
+              </button>
+            )}
+          </div>
         }
       >
-        <div className="space-y-2.5 text-xs font-mono">
+        <div className="space-y-2 text-xs font-mono">
           <div className="flex items-center justify-between gap-2">
             <span className="text-muted-foreground inline-flex items-center gap-1.5">
               <ActivityIcon className="size-3.5 text-primary" />
@@ -236,7 +295,7 @@ function RightRail({ user, summary, health, dashboardMetrics, onNavigate }) {
             </span>
           </div>
           {health?.models && (
-            <div className="pt-2 border-t border-border text-[11px] text-muted-foreground space-y-0.5">
+            <div className="pt-1.5 border-t border-border text-[11px] text-muted-foreground space-y-0.5">
               <div className="truncate">Gen: {health.models.generator_model}</div>
               <div className="truncate">Aud: {health.models.auditor_model}</div>
             </div>
@@ -246,12 +305,12 @@ function RightRail({ user, summary, health, dashboardMetrics, onNavigate }) {
             <button
               type="button"
               onClick={() => onNavigate('/questionnaires')}
-              className="w-full text-left mt-2 p-2.5 rounded bg-primary/10 border border-primary/50 hover:bg-primary/15 transition-colors cursor-pointer flex items-center gap-3"
+              className="w-full text-left mt-1.5 p-2 rounded bg-primary/10 border border-primary/50 hover:bg-primary/15 transition-colors cursor-pointer flex items-center gap-3"
             >
               <RingProgress
                 value={activeJobs[0].done || 0}
                 total={Math.max(1, activeJobs[0].total || 1)}
-                size={48}
+                size={44}
                 strokeWidth={5}
                 tone="primary"
                 centerLabel={`${activeJobs[0].done || 0}/${activeJobs[0].total || 0}`}
@@ -278,7 +337,7 @@ function RightRail({ user, summary, health, dashboardMetrics, onNavigate }) {
             </Badge>
           }
         >
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             {attentionItems.map((item) => {
               const hasIssues = item.count > 0;
               return (
@@ -286,7 +345,7 @@ function RightRail({ user, summary, health, dashboardMetrics, onNavigate }) {
                   key={item.id}
                   type="button"
                   onClick={() => onNavigate(item.to)}
-                  className="w-full text-left p-2.5 rounded border border-border bg-accent hover:border-primary/60 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                  className="w-full text-left px-2.5 py-2 rounded border border-border bg-accent hover:border-primary/60 transition-colors cursor-pointer flex items-center justify-between gap-2"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <Bullet size="sm" variant={hasIssues ? item.tone : 'success'} />
@@ -353,6 +412,11 @@ export default function Layout({
 }) {
   const [navDrawerOpen, setNavDrawerOpen] = useState(false);
   const [railDrawerOpen, setRailDrawerOpen] = useState(false);
+  const [manualCollapsed, setManualCollapsed] = useState(false);
+  const [scrollCollapsed, setScrollCollapsed] = useState(false);
+  const [rightRailCollapsed, setRightRailCollapsed] = useState(false);
+  const leftAsideRef = useRef(null);
+  const asideBottomRef = useRef(680);
 
   const dashSnapRes = useResource(
     user ? `dashboard:${user.org_id}` : null,
@@ -363,6 +427,60 @@ export default function Layout({
   const isAdmin = user?.role === 'admin';
   const counts = summary?.counts || {};
   const showDesktopRail = !DENSE_ROUTES.has(route.page);
+  const isLeftCollapsed = manualCollapsed || scrollCollapsed;
+
+  useEffect(() => {
+    if (!isLeftCollapsed && leftAsideRef.current) {
+      const rect = leftAsideRef.current.getBoundingClientRect();
+      asideBottomRef.current = Math.max(420, Math.round(rect.bottom + window.scrollY));
+    }
+  }, [isLeftCollapsed, route.page, isAdmin]);
+
+  useEffect(() => {
+    let ticking = false;
+    const evaluateScroll = () => {
+      ticking = false;
+      if (window.innerWidth < 1024) {
+        setScrollCollapsed(false);
+        return;
+      }
+      if (!isLeftCollapsed && leftAsideRef.current) {
+        const rect = leftAsideRef.current.getBoundingClientRect();
+        asideBottomRef.current = Math.max(420, Math.round(rect.bottom + window.scrollY));
+      }
+      const y = window.scrollY;
+      const hideAt = Math.max(420, asideBottomRef.current + 12);
+      const showAt = Math.max(90, Math.round(asideBottomRef.current * 0.45));
+      setScrollCollapsed((prev) => {
+        if (!prev && y > hideAt) return true;
+        if (prev && y <= showAt) return false;
+        return prev;
+      });
+    };
+
+    const onScroll = () => {
+      if (!ticking) {
+        ticking = true;
+        window.requestAnimationFrame(evaluateScroll);
+      }
+    };
+
+    evaluateScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [isLeftCollapsed]);
+
+  const handleExpandLeft = useCallback(() => {
+    if (scrollCollapsed) {
+      setNavDrawerOpen(true);
+    } else {
+      setManualCollapsed(false);
+    }
+  }, [scrollCollapsed]);
 
   const attentionBadgeCount =
     (counts.needs_review || 0) +
@@ -410,7 +528,7 @@ export default function Layout({
     [isAdmin]
   );
 
-  const sidebarBrand = (
+  const renderSidebarBrand = (allowCollapse = false) => (
     <div className="rounded-lg p-1.5 bg-pop ring-1 ring-border">
       <div className="rounded bg-card p-2.5 flex items-center gap-2.5">
         <div className="size-8 xl:size-9 shrink-0 rounded bg-primary text-primary-foreground flex items-center justify-center">
@@ -424,6 +542,17 @@ export default function Layout({
             Evidence OS
           </div>
         </div>
+        {allowCollapse && (
+          <button
+            type="button"
+            onClick={() => setManualCollapsed(true)}
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            className="hidden lg:inline-flex items-center justify-center size-8 rounded border border-border bg-accent hover:bg-secondary text-muted-foreground hover:text-foreground cursor-pointer shrink-0 transition-colors"
+          >
+            <PanelLeftCloseIcon className="size-4" />
+          </button>
+        )}
       </div>
     </div>
   );
@@ -446,121 +575,155 @@ export default function Layout({
     </div>
   );
 
+  const rightRailNode = useMemo(
+    () => (
+      <RightRail
+        user={user}
+        summary={summary}
+        health={health}
+        dashboardMetrics={dashSnapRes.data?.metrics}
+        onNavigate={navigate}
+        onCollapseRightRail={() => setRightRailCollapsed(true)}
+      />
+    ),
+    [user, summary, health, dashSnapRes.data?.metrics, navigate]
+  );
+
+  const layoutCtxValue = useMemo(
+    () => ({
+      rightRailNode,
+      showDesktopRail,
+      rightRailCollapsed,
+      isLeftCollapsed,
+      scrollCollapsed,
+      handleExpandLeft,
+      openRailDrawer: () => {
+        setRightRailCollapsed(false);
+        setRailDrawerOpen(true);
+      },
+      attentionBadgeCount,
+    }),
+    [
+      rightRailNode,
+      showDesktopRail,
+      rightRailCollapsed,
+      isLeftCollapsed,
+      scrollCollapsed,
+      handleExpandLeft,
+      attentionBadgeCount,
+    ]
+  );
+
   return (
-    <div className="min-h-screen bg-muted text-foreground">
-      {/* Mobile Header (< lg) */}
-      <header className="lg:hidden sticky top-0 z-30 h-14 bg-background/95 border-b border-border px-3 flex items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={() => setNavDrawerOpen(true)}
-          aria-label="Open navigation menu"
-          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded border border-border bg-accent text-foreground cursor-pointer"
-        >
-          <MenuIcon className="size-5" />
-        </button>
+    <LayoutContext.Provider value={layoutCtxValue}>
+      <div className="min-h-screen bg-muted text-foreground">
+        {/* Mobile Header (< lg) */}
+        <header className="lg:hidden sticky top-0 z-30 h-14 bg-background/95 border-b border-border px-3 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setNavDrawerOpen(true)}
+            aria-label="Open navigation menu"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded border border-border bg-accent text-foreground cursor-pointer"
+          >
+            <MenuIcon className="size-5" />
+          </button>
 
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="size-7 rounded bg-primary text-primary-foreground flex items-center justify-center shrink-0">
-            <ProofGuardMark className="size-4" />
-          </div>
-          <span className="font-display font-bold text-base tracking-wide truncate">PROOFGUARD</span>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setRailDrawerOpen(true)}
-          aria-label="Open status and alerts feed"
-          className="relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded border border-border bg-accent text-foreground cursor-pointer"
-        >
-          <BellIcon className="size-5" />
-          {attentionBadgeCount > 0 && (
-            <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-warning text-black text-[10px] font-mono font-bold inline-flex items-center justify-center">
-              {attentionBadgeCount > 99 ? '99+' : attentionBadgeCount}
-            </span>
-          )}
-        </button>
-      </header>
-
-      {/* Mobile Navigation Drawer */}
-      <Drawer open={navDrawerOpen} onClose={() => setNavDrawerOpen(false)} title="Navigation" side="left">
-        <div className="flex-1 flex flex-col justify-between gap-4">
-          <div className="space-y-4">
-            {sidebarBrand}
-            <SidebarNav
-              groups={navGroups}
-              currentPage={route.page}
-              counts={counts}
-              orgId={user?.org_id}
-              onSelect={(p) => {
-                navigate(p);
-                setNavDrawerOpen(false);
-              }}
-            />
-          </div>
-          {sidebarFooter}
-        </div>
-      </Drawer>
-
-      {/* Telemetry & Alerts Sheet (mobile/tablet + dense desktop routes) */}
-      <Drawer open={railDrawerOpen} onClose={() => setRailDrawerOpen(false)} title="Telemetry & Alerts" side="right">
-        <RightRail
-          user={user}
-          summary={summary}
-          health={health}
-          dashboardMetrics={dashSnapRes.data?.metrics}
-          onNavigate={(p) => {
-            navigate(p);
-            setRailDrawerOpen(false);
-          }}
-        />
-      </Drawer>
-
-      {/* Desktop 12-Column Grid */}
-      <div className="w-full max-w-[1600px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-4 xl:gap-5 px-2 sm:px-3 lg:px-4 py-2 lg:py-4">
-        {/* Left Sidebar (2 cols) */}
-        <aside className="hidden lg:flex lg:col-span-2 flex-col justify-between sticky top-4 h-[calc(100vh-2rem)] overflow-y-auto pr-1">
-          <div className="space-y-5">
-            {sidebarBrand}
-            <SidebarNav
-              groups={navGroups}
-              currentPage={route.page}
-              counts={counts}
-              orgId={user?.org_id}
-              onSelect={navigate}
-            />
-          </div>
-          {sidebarFooter}
-        </aside>
-
-        {/* Main Content */}
-        <main className={`min-w-0 ${showDesktopRail ? 'lg:col-span-10 xl:col-span-7' : 'lg:col-span-10'}`}>
-          {!showDesktopRail && (
-            <div className="hidden lg:flex justify-end mb-2">
-              <Button size="sm" variant="secondary" onClick={() => setRailDrawerOpen(true)}>
-                <BellIcon className="size-3.5" />
-                <span>Telemetry &amp; Alerts</span>
-                {attentionBadgeCount > 0 && <Badge variant="warning">{attentionBadgeCount}</Badge>}
-              </Button>
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="size-7 rounded bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+              <ProofGuardMark className="size-4" />
             </div>
-          )}
-          {children}
-        </main>
+            <span className="font-display font-bold text-base tracking-wide truncate">PROOFGUARD</span>
+          </div>
 
-        {/* Right Rail (>= xl on non-dense pages, 3 cols) */}
-        {showDesktopRail && (
-          <aside className="hidden xl:block xl:col-span-3">
-            <div className="sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto pr-1">
-              <RightRail
-                user={user}
-                summary={summary}
-                health={health}
-                dashboardMetrics={dashSnapRes.data?.metrics}
-                onNavigate={navigate}
+          <button
+            type="button"
+            onClick={() => setRailDrawerOpen(true)}
+            aria-label="Open status and alerts feed"
+            className="relative min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded border border-border bg-accent text-foreground cursor-pointer"
+          >
+            <BellIcon className="size-5" />
+            {attentionBadgeCount > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-warning text-black text-[10px] font-mono font-bold inline-flex items-center justify-center">
+                {attentionBadgeCount > 99 ? '99+' : attentionBadgeCount}
+              </span>
+            )}
+          </button>
+        </header>
+
+        {/* Navigation Drawer (mobile + desktop when scrolled past sidebar) */}
+        <Drawer open={navDrawerOpen} onClose={() => setNavDrawerOpen(false)} title="Navigation" side="left">
+          <div className="flex-1 flex flex-col justify-between gap-4">
+            <div className="space-y-4">
+              {renderSidebarBrand(false)}
+              <SidebarNav
+                groups={navGroups}
+                currentPage={route.page}
+                counts={counts}
+                orgId={user?.org_id}
+                onSelect={(p) => {
+                  navigate(p);
+                  setNavDrawerOpen(false);
+                }}
               />
             </div>
-          </aside>
-        )}
+            <div className="space-y-2.5">
+              {scrollCollapsed && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => {
+                    setNavDrawerOpen(false);
+                    setManualCollapsed(false);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                >
+                  Back to top &amp; dock sidebar
+                </Button>
+              )}
+              {sidebarFooter}
+            </div>
+          </div>
+        </Drawer>
+
+        {/* Telemetry & Alerts Sheet */}
+        <Drawer open={railDrawerOpen} onClose={() => setRailDrawerOpen(false)} title="Telemetry & Alerts" side="right">
+          <RightRail
+            user={user}
+            summary={summary}
+            health={health}
+            dashboardMetrics={dashSnapRes.data?.metrics}
+            onNavigate={(p) => {
+              navigate(p);
+              setRailDrawerOpen(false);
+            }}
+          />
+        </Drawer>
+
+        {/* Full-Width Responsive Workspace Shell */}
+        <div className="w-full flex items-start gap-4 px-2 sm:px-3 lg:px-4 py-2 lg:py-4">
+          {!isLeftCollapsed && (
+            <aside
+              ref={leftAsideRef}
+              className="hidden lg:flex w-60 xl:w-64 shrink-0 flex-col justify-between gap-5"
+            >
+              <div className="space-y-4">
+                {renderSidebarBrand(true)}
+                <SidebarNav
+                  groups={navGroups}
+                  currentPage={route.page}
+                  counts={counts}
+                  orgId={user?.org_id}
+                  onSelect={navigate}
+                />
+              </div>
+              {sidebarFooter}
+            </aside>
+          )}
+
+          <main className="min-w-0 flex-1">{children}</main>
+        </div>
       </div>
-    </div>
+    </LayoutContext.Provider>
   );
 }

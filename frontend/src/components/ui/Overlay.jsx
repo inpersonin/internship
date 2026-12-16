@@ -43,9 +43,16 @@ function useFocusTrap(active, containerRef) {
   }, [active, containerRef]);
 }
 
-export function Drawer({ open, onClose, title, children, side = 'left' }) {
+export function Drawer({
+  open,
+  onClose,
+  title,
+  children,
+  side = 'left',
+  blocking = false,
+}) {
   const panelRef = useRef(null);
-  useFocusTrap(open, panelRef);
+  useFocusTrap(open && blocking, panelRef);
 
   useEffect(() => {
     if (!open) return;
@@ -58,19 +65,19 @@ export function Drawer({ open, onClose, title, children, side = 'left' }) {
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex">
-      <div className="fixed inset-0 bg-black/75" onClick={onClose} aria-hidden="true" />
+    <div className={`fixed inset-0 z-40 flex ${blocking ? 'pointer-events-auto' : 'pointer-events-none'}`}>
+      {blocking && <div className="fixed inset-0 bg-black/75" onClick={onClose} aria-hidden="true" />}
       <div
         ref={panelRef}
         role="dialog"
-        aria-modal="true"
+        aria-modal={blocking ? 'true' : undefined}
         aria-label={title || 'Drawer'}
-        className={`relative z-10 w-80 max-w-[90vw] bg-background border-border h-full overflow-y-auto p-4 flex flex-col shadow-2xl ${
+        className={`pointer-events-auto relative z-10 w-[88vw] sm:w-[54vw] md:w-[36vw] lg:w-[32vw] min-w-[320px] max-w-[92vw] bg-background border-border h-full overflow-y-auto p-4 sm:p-5 flex flex-col shadow-2xl ring-2 ring-primary/35 ${
           side === 'right' ? 'ml-auto border-l' : 'mr-auto border-r'
         }`}
       >
-        <div className="flex items-center justify-between pb-3 mb-3 border-b border-border">
-          <span className="text-sm font-mono font-semibold uppercase tracking-wide text-foreground">
+        <div className="flex items-center justify-between pb-3 mb-3 border-b border-border gap-2">
+          <span className="text-sm font-mono font-semibold uppercase tracking-wide text-foreground truncate">
             {title}
           </span>
           <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close">

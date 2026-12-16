@@ -252,3 +252,19 @@ export const CpuIcon = (p) => (
     <line x1="1" y1="14" x2="4" y2="14" />
   </Svg>
 );
+
+export const PanelLeftCloseIcon = (p) => (
+  <Svg {...p}>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <line x1="9" y1="3" x2="9" y2="21" />
+    <path d="M16 15l-3-3 3-3" />
+  </Svg>
+);
+
+export const PanelLeftOpenIcon = (p) => (
+  <Svg {...p}>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
+    <line x1="9" y1="3" x2="9" y2="21" />
+    <path d="M14 9l3 3-3 3" />
+  </Svg>
+);

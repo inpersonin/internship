@@ -2,6 +2,73 @@ import React, { useMemo, useState } from 'react';
 import { Badge, formatLabel } from '../ui/Primitives.jsx';
 import { ChartContainer, resolveToneColor } from './common.jsx';
 
+const SUB_SCORE_ENUM_MAP = {
+  evidence_support: {
+    STRONG: { pct: 100, tone: 'success', text: 'Strong' },
+    PARTIAL: { pct: 60, tone: 'warning', text: 'Partial' },
+    HUMAN_ATTESTED: { pct: 65, tone: 'attested', text: 'Attested' },
+    WEAK: { pct: 25, tone: 'destructive', text: 'Weak' },
+    NONE: { pct: 0, tone: 'destructive', text: 'None' },
+  },
+  freshness: {
+    CURRENT: { pct: 100, tone: 'success', text: 'Current' },
+    UNKNOWN: { pct: 55, tone: 'warning', text: 'Unknown' },
+    EXPIRED: { pct: 10, tone: 'destructive', text: 'Expired' },
+  },
+  scope_applicability: {
+    MATCHED: { pct: 100, tone: 'success', text: 'Matched' },
+    MATCHED_RESTRICTED: { pct: 70, tone: 'warning', text: 'Restricted' },
+    MISMATCH: { pct: 15, tone: 'destructive', text: 'Mismatch' },
+  },
+  contradiction_status: {
+    NONE: { pct: 100, tone: 'success', text: 'None' },
+    CONTRADICTED: { pct: 10, tone: 'destructive', text: 'Contradicted' },
+  },
+  auditor_verdict: {
+    PASSED: { pct: 100, tone: 'success', text: 'Passed' },
+    PASSED_WITH_CAVEATS: { pct: 65, tone: 'warning', text: 'Caveats' },
+    PENDING: { pct: 50, tone: 'warning', text: 'Pending' },
+    INSUFFICIENT_EVIDENCE: { pct: 20, tone: 'destructive', text: 'Insufficient' },
+    FAILED: { pct: 10, tone: 'destructive', text: 'Failed' },
+  },
+  commitment_risk: {
+    NONE: { pct: 100, tone: 'success', text: 'None' },
+    LOW: { pct: 85, tone: 'success', text: 'Low' },
+    MEDIUM: { pct: 55, tone: 'warning', text: 'Medium' },
+    HIGH: { pct: 25, tone: 'destructive', text: 'High' },
+    CRITICAL: { pct: 10, tone: 'critical', text: 'Critical' },
+  },
+};
+
+function normalizeSubScore(key, val) {
+  const raw = typeof val === 'object' ? (val.score ?? val.value ?? val.status ?? '') : val;
+  const note = typeof val === 'object' ? val.reason || val.note || '' : '';
+  const num = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '' && !Number.isNaN(Number(raw)))
+    ? Number(raw)
+    : Number.NaN;
+
+  if (Number.isFinite(num)) {
+    const pct = Math.min(100, Math.max(0, num <= 1 && num >= 0 ? Math.round(num * 100) : Math.round(num)));
+    const tone = pct >= 80 ? 'success' : pct >= 55 ? 'warning' : 'destructive';
+    return { key, label: formatLabel(key), pct, tone, statusText: '', note };
+  }
+
+  const enumKey = String(raw || '').trim().toUpperCase();
+  const mapped = SUB_SCORE_ENUM_MAP[key]?.[enumKey];
+  if (mapped) {
+    return { key, label: formatLabel(key), pct: mapped.pct, tone: mapped.tone, statusText: mapped.text, note };
+  }
+
+  return {
+    key,
+    label: formatLabel(key),
+    pct: 50,
+    tone: 'warning',
+    statusText: enumKey ? formatLabel(enumKey) : 'Unknown',
+    note,
+  };
+}
+
 /** 7-factor confidence breakdown displayed as compact annotated meters. */
 export const MeterGroup = React.memo(function MeterGroup({
   subScores = {},
@@ -12,13 +79,7 @@ export const MeterGroup = React.memo(function MeterGroup({
     if (!subScores || typeof subScores !== 'object') return [];
     return Object.entries(subScores)
       .filter(([, v]) => v !== null && v !== undefined)
-      .map(([key, val]) => {
-        const numeric = typeof val === 'object' ? Number(val.score ?? val.value ?? 0) : Number(val);
-        const pct = numeric <= 1 && numeric >= 0 ? Math.round(numeric * 100) : Math.round(numeric);
-        const tone = pct >= 80 ? 'success' : pct >= 55 ? 'warning' : 'destructive';
-        const note = typeof val === 'object' ? val.reason || val.note || '' : '';
-        return { key, label: formatLabel(key), pct: Math.min(100, Math.max(0, pct)), tone, note };
-      });
+      .map(([key, val]) => normalizeSubScore(key, val));
   }, [subScores]);
 
   return (
@@ -30,7 +91,9 @@ export const MeterGroup = React.memo(function MeterGroup({
             <div key={m.key} className="bg-accent rounded p-2.5 border border-border space-y-1.5">
               <div className="flex items-center justify-between gap-2 text-xs font-mono">
                 <span className="text-foreground/90 truncate">{m.label}</span>
-                <span className="font-semibold text-foreground">{m.pct}%</span>
+                <span className="font-semibold text-foreground shrink-0 tabular-nums">
+                  {m.statusText ? `${m.statusText} · ${m.pct}%` : `${m.pct}%`}
+                </span>
               </div>
               <div className="h-1.5 w-full rounded bg-secondary overflow-hidden">
                 <div className="h-full" style={{ width: `${m.pct}%`, backgroundColor: color }} />

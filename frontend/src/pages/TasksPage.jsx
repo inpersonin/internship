@@ -131,54 +131,49 @@ export function TasksPage({ user, pushToast }) {
     }
   }
 
-  return (
-    <PageFrame
-      title="Tasks & Evidence Requests"
-      description={`${tasks.length} items shown · Assign owners, set deadlines, and upload evidence`}
-      icon={CheckSquareIcon}
-    >
-      {/* Charts Row */}
-      {tasks.length > 0 && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <DashboardCard title="Priority Distribution">
-            <RingProgress
-              size={112}
-              strokeWidth={12}
-              showLegend
-              centerLabel={`${tasks.length}`}
-              centerSub="Tasks"
-              segments={prioritySegments}
-              ariaLabel="Task priority breakdown donut chart"
-            />
-          </DashboardCard>
-          <DashboardCard title="Due-Date Horizon">
-            <TimelineChart
-              items={dueTimeline}
-              emptyTitle="No open tasks with deadlines"
-              emptyDescription="Assign due dates inside Manage Task to track upcoming or overdue evidence requests."
-            />
-          </DashboardCard>
-        </div>
-      )}
+  const filterPills = (
+    <div className="flex flex-wrap gap-2">
+      {['ALL', 'OPEN', 'IN_PROGRESS', 'RESOLVED'].map((st) => (
+        <button
+          key={st}
+          type="button"
+          onClick={() => setStatusFilter(st)}
+          className={`px-3 py-1.5 rounded text-xs font-mono border cursor-pointer min-h-[44px] sm:min-h-[32px] ${
+            statusFilter === st
+              ? 'bg-primary border-primary text-primary-foreground'
+              : 'bg-background border-border text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {st === 'ALL' ? 'All Tasks' : formatLabel(st)}
+        </button>
+      ))}
+    </div>
+  );
 
-      {/* Status Filter Pills */}
-      <div className="flex flex-wrap gap-2">
-        {['ALL', 'OPEN', 'IN_PROGRESS', 'RESOLVED'].map((st) => (
-          <button
-            key={st}
-            type="button"
-            onClick={() => setStatusFilter(st)}
-            className={`px-3 py-1.5 rounded text-xs font-mono border cursor-pointer min-h-[44px] sm:min-h-[32px] ${
-              statusFilter === st
-                ? 'bg-primary border-primary text-primary-foreground'
-                : 'bg-background border-border text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {st === 'ALL' ? 'All Tasks' : formatLabel(st)}
-          </button>
-        ))}
-      </div>
-
+  const topBand = tasks.length > 0 ? (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+      <DashboardCard title="Priority Distribution">
+        <RingProgress
+          size={112}
+          strokeWidth={12}
+          showLegend
+          centerLabel={`${tasks.length}`}
+          centerSub="Tasks"
+          segments={prioritySegments}
+          ariaLabel="Task priority breakdown donut chart"
+        />
+      </DashboardCard>
+      <DashboardCard title="Due-Date Horizon">
+        <TimelineChart
+          items={dueTimeline}
+          emptyTitle="No open tasks with deadlines"
+          emptyDescription="Assign due dates inside Manage Task to track upcoming or overdue evidence requests."
+        />
+      </DashboardCard>
+    </div>
+  ) : (
+    <>
+      {filterPills}
       {tasksRes.error && <ErrorPanel message={tasksRes.error} onRetry={tasksRes.refresh} />}
       {tasksRes.loading && !tasks.length && <Skeleton rows={5} />}
       {!tasksRes.loading && !tasks.length && (
@@ -187,6 +182,18 @@ export function TasksPage({ user, pushToast }) {
           description="Evidence requests created by reviewers or during verification appear here."
         />
       )}
+    </>
+  );
+
+  return (
+    <PageFrame
+      title="Tasks & Evidence Requests"
+      description={`${tasks.length} items shown · Assign owners, set deadlines, and upload evidence`}
+      icon={CheckSquareIcon}
+      topBand={topBand}
+    >
+      {/* Full-Width Filter Pills & Task List Below Top Band */}
+      {tasks.length > 0 && filterPills}
 
       {/* Mobile & Tablet cards */}
       <div className="space-y-3 lg:hidden">
