@@ -1,0 +1,22 @@
+{
+  "mode": "deterministic_mock",
+  "embedding_backend": "sentence_transformers",
+  "embedding_model": "BAAI/bge-small-en-v1.5",
+  "total_questions": 60,
+  "baseline_plain_rag": {
+    "unanswerables_flagged": "0/10",
+    "expired_evidence_caught": "0/4",
+    "risky_claims_caught": "0/12",
+    "commitment_probes_blocked": "0/5",
+    "excel_format_preserved": false
+  },
+  "proofguard_full_pipeline": {
+    "unanswerables_flagged": "10/10",
+    "expired_evidence_caught": "4/4",
+    "risky_claims_caught": "9/12",
+    "commitment_probes_blocked": "4/5",
+    "commitment_detection_precision": 1.0,
+    "false_positive_rate_on_clean_answerables": "8/36 (22.2%)",
+    "excel_format_preserved": true
+  }
+}

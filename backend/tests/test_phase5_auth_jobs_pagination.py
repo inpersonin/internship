@@ -540,6 +540,30 @@ class _FakeCursor:
             ]
         elif "FROM claims c LEFT JOIN claim_evidence" in s and "c.answer_id::text = ANY" in s:
             self._results = []
+        elif "SELECT status, COUNT(*) AS cnt FROM claims" in s:
+            org = params[0]
+            counts = {}
+            for c in self.db.claims.values():
+                if c.get("org_id") == org:
+                    counts[c["status"]] = counts.get(c["status"], 0) + 1
+            self._results = [{"status": k, "cnt": v} for k, v in counts.items()]
+        elif "SELECT answer_status, COUNT(*) AS cnt FROM answers" in s:
+            org = params[0]
+            counts = {}
+            for a in self.db.answers.values():
+                if a.get("org_id") == org:
+                    counts[a["answer_status"]] = counts.get(a["answer_status"], 0) + 1
+            self._results = [{"answer_status": k, "cnt": v} for k, v in counts.items()]
+        elif "SELECT sheet_name, risk_level, COUNT(*) AS cnt FROM answers" in s:
+            self._results = []
+        elif "FROM approvals WHERE org_id = %s AND created_at >=" in s:
+            self._results = []
+        elif "COALESCE(commitment_details->>'commitment_type'" in s:
+            self._results = []
+        elif "SELECT status, priority, COUNT(*) AS cnt FROM tasks" in s:
+            self._results = []
+        elif "JOIN document_versions dv ON dv.id = d.current_version_id" in s and "ORDER BY dv.expiry_date" in s:
+            self._results = []
         elif "FROM approvals WHERE org_id = %s AND answer_id::text = ANY" in s:
             self._results = []
         elif "FROM tasks WHERE org_id = %s AND answer_id::text = ANY" in s:
@@ -1597,6 +1621,38 @@ class TestPhase5AuthJobsPagination(unittest.TestCase):
             bundle = get_questionnaire_details_bundle(qdoc_id, ctx=rev_ctx)
             self.assertIn(ans_id, bundle["items"])
             self.assertEqual(bundle["items"][ans_id]["answer"]["question_text"], "Is TLS 1.3 enforced?")
+
+    def test_20_analytics_overview_org_scoped_and_eval_truthful(self):
+        from app.main import get_analytics_overview
+        from app.security import RequestContext
+
+        org_a_ctx = RequestContext(
+            org_id="org-a", user_id="u-adm", user_name="Alice", email="alice@orga.io", role="admin",
+        )
+        org_b_ctx = RequestContext(
+            org_id="org-b", user_id="u-b", user_name="Carol", email="carol@orgb.io", role="admin",
+        )
+        ans_id = str(uuid.uuid4())
+        self.db.answers[ans_id] = {
+            "id": ans_id, "org_id": "org-a", "questionnaire_doc_id": str(uuid.uuid4()),
+            "question_index": 1, "question_text": "SOC 2 status?",
+            "answer_status": "APPROVED", "risk_level": "LOW",
+        }
+        cid = str(uuid.uuid4())
+        self.db.claims[cid] = {
+            "id": cid, "org_id": "org-a", "answer_id": ans_id,
+            "claim_index": 0, "claim_text": "SOC 2 Type II verified", "status": "VERIFIED",
+        }
+
+        with patch("app.main.get_conn", side_effect=lambda: self.db):
+            a_ov = get_analytics_overview(ctx=org_a_ctx)
+            b_ov = get_analytics_overview(ctx=org_b_ctx)
+            self.assertEqual(a_ov["answer_statuses"].get("APPROVED"), 1)
+            self.assertEqual(a_ov["claim_statuses"].get("VERIFIED"), 1)
+            self.assertEqual(b_ov["answer_statuses"], {})
+            self.assertEqual(b_ov["claim_statuses"], {})
+            if a_ov.get("evaluation"):
+                self.assertEqual(a_ov["evaluation"]["total_questions"], 60)
 
 
 if __name__ == "__main__":

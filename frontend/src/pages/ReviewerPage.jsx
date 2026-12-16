@@ -7,17 +7,28 @@ import {
   seedPersistentCache,
   useResource,
 } from '../hooks/useResource.js';
+import { PageFrame } from '../components/Layout.jsx';
 import {
+  Badge,
+  Bullet,
   Button,
   ConfirmDialog,
+  DashboardCard,
   Drawer,
   EmptyState,
   ErrorPanel,
-  ProgressBar,
+  FilterIcon,
+  HelpIcon,
+  HistoryIcon,
+  Kbd,
+  QueueIcon,
+  RefreshIcon,
+  SearchIcon,
   Skeleton,
   StatusChip,
   formatLabel,
 } from '../components/ui.jsx';
+import { MeterGroup, RingProgress, SegmentedBar } from '../components/charts/index.js';
 
 const FILTERS = [
   { id: '', label: 'All' },
@@ -28,6 +39,16 @@ const FILTERS = [
   { id: 'high_risk', label: 'High Risk' },
   { id: 'stale', label: 'Stale' },
   { id: 'approved', label: 'Approved' },
+];
+
+const CLAIM_GROUP_ORDER = [
+  'CONTRADICTED',
+  'EXPIRED',
+  'SCOPE_MISMATCH',
+  'UNSUPPORTED',
+  'PARTIALLY_SUPPORTED',
+  'HUMAN_ATTESTED',
+  'VERIFIED',
 ];
 
 export default function ReviewerPage({ user, route, navigate, pushToast }) {
@@ -52,7 +73,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
   const [evidenceModalOpen, setEvidenceModalOpen] = useState(false);
   const [evidenceDesc, setEvidenceDesc] = useState('');
   const [helpOpen, setHelpOpen] = useState(false);
-  const [verifyingMap, setVerifyingMap] = useState({}); // { [answerId]: { jobId, status, error, startedAt, text } }
+  const [verifyingMap, setVerifyingMap] = useState({});
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState('');
   const [riskFilter, setRiskFilter] = useState('');
@@ -311,7 +332,19 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         activeAns.answer_status === 'VERIFYING')
   );
 
-  // Poll any in-flight edit verification jobs in background without blocking navigation
+  const groupedClaims = useMemo(() => {
+    const groups = new Map();
+    claims.forEach((c) => {
+      const st = c.status || 'UNSUPPORTED';
+      if (!groups.has(st)) groups.set(st, []);
+      groups.get(st).push(c);
+    });
+    return CLAIM_GROUP_ORDER.filter((st) => groups.has(st))
+      .map((st) => [st, groups.get(st)])
+      .concat(Array.from(groups.entries()).filter(([st]) => !CLAIM_GROUP_ORDER.includes(st)));
+  }, [claims]);
+
+  // Poll any in-flight edit verification jobs in background
   const activePollEntries = Object.entries(verifyingMap).filter(([, v]) => v.status === 'verifying' && v.jobId);
   const activePollKey = activePollEntries.map(([id, v]) => `${id}:${v.jobId}`).join('|');
 
@@ -343,9 +376,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
               if (job.counts?.superseded) {
                 setVerifyingMap((prev) => {
                   const next = { ...prev };
-                  if (next[ansId]?.jobId === info.jobId) {
-                    delete next[ansId];
-                  }
+                  if (next[ansId]?.jobId === info.jobId) delete next[ansId];
                   return next;
                 });
                 return;
@@ -375,9 +406,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                     }
                   : prev
               );
-              if (ansId === selectedId) {
-                refreshDetail();
-              }
+              if (ansId === selectedId) refreshDetail();
               pushToast('Verification complete.', 'success');
             } else if (job.status === 'failed') {
               invalidateResourceKey(`answer-detail:${user?.org_id}:${ansId}`);
@@ -399,12 +428,10 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                     }
                   : prev
               );
-              if (ansId === selectedId) {
-                refreshDetail();
-              }
+              if (ansId === selectedId) refreshDetail();
             }
           } catch {
-            // transient network error; retry on next poll tick
+            // retry on next poll tick
           }
         })
       );
@@ -442,12 +469,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
               ...prev,
               items: prev.items.map((it) =>
                 it.id === ansId
-                  ? {
-                      ...it,
-                      answer_status: 'VERIFYING',
-                      risk_level: 'MEDIUM',
-                      has_edit: true,
-                    }
+                  ? { ...it, answer_status: 'VERIFYING', risk_level: 'MEDIUM', has_edit: true }
                   : it
               ),
             }
@@ -509,7 +531,6 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
 
     const prevList = listData;
     setBusyAction(overrideBlocked ? 'override' : 'approve');
-    // Optimistic list update
     setListData((prev) =>
       prev
         ? {
@@ -645,36 +666,106 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [items, selectedId, activeAns, isBlocked, hasCriticalCommitment, selectAnswer]);
+  }, [items, selectedId, activeAns, isBlocked, hasCriticalCommitment, selectAnswer]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const blockingReasons = useMemo(() => {
     if (!activeAns) return [];
     const out = [];
-    if (activeAns.answer_status === 'INSUFFICIENT_EVIDENCE') {
-      out.push('No supporting evidence exists in the knowledge base. Request evidence or upload a document before approving.');
+    if (isVerifying) {
+      out.push('Background verification is running on your latest edit. Approval unlocks once finished.');
+      return out;
+    }
+    if (attBlockedForRole) {
+      out.push('This answer attests to a compliance topic without document evidence and requires Admin approval.');
     }
     if (hasCriticalCommitment) {
-      out.push('Contains a CRITICAL contractual commitment that contradicts or exceeds your documented baseline. Edit the wording first (non-overridable).');
+      out.push('CRITICAL commitment flag is non-overridable. Rewrite the answer to remove the promise.');
     }
-    for (const c of claims) {
-      if (['UNSUPPORTED', 'CONTRADICTED', 'EXPIRED', 'SCOPE_MISMATCH'].includes(c.status)) {
-        out.push(`Claim "${c.claim_text.slice(0, 70)}..." is ${c.status}: ${c.rationale}`);
-      }
+    const failed = claims.filter((c) => ['UNSUPPORTED', 'CONTRADICTED', 'EXPIRED', 'SCOPE_MISMATCH'].includes(c.status));
+    if (failed.length) {
+      out.push(`${failed.length} claim(s) failed evidence checks (${failed.map((c) => c.status).join(', ')}).`);
+    }
+    if (activeAns.answer_status === 'INSUFFICIENT_EVIDENCE') {
+      out.push('Insufficient authoritative evidence found in knowledge base.');
     }
     if (activeAns.auditor_verdict === 'FAILED' && activeAns.auditor_findings?.suggested_correction) {
       out.push(`Auditor guidance: ${activeAns.auditor_findings.suggested_correction}`);
     }
     return out;
-  }, [activeAns, claims, hasCriticalCommitment]);
+  }, [activeAns, claims, hasCriticalCommitment, isVerifying, attBlockedForRole]);
+
+  const queueRiskMix = useMemo(() => {
+    const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
+    items.forEach((it) => {
+      if (counts[it.risk_level] !== undefined) counts[it.risk_level] += 1;
+    });
+    return counts;
+  }, [items]);
 
   const showMobileDetail = Boolean(selectedId);
+  const reviewedCount = listData?.reviewed_count || 0;
+  const allTotal = listData?.all_total || 0;
 
   return (
-    <div className="space-y-4">
-      {/* Top Bar: Questionnaire, Progress, Search, Filter Chips */}
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
+    <PageFrame
+      title="Review Queue"
+      description={`${reviewedCount} of ${allTotal} reviewed · Sorted by risk`}
+      icon={QueueIcon}
+      actions={
+        <>
+          {lastRefreshedAt && (
+            <span className="text-[11px] font-mono text-muted-foreground hidden sm:inline">
+              Updated {lastRefreshedAt}
+            </span>
+          )}
+          <Button size="sm" variant="ghost" onClick={() => setHelpOpen(true)}>
+            <HelpIcon className="size-3.5" />
+            <span>Shortcuts (?)</span>
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={manualRefreshing || listValidating || detailValidating}
+            onClick={async () => {
+              setManualRefreshing(true);
+              try {
+                await Promise.all([
+                  refreshList(),
+                  selectedId ? refreshDetail() : Promise.resolve(null),
+                ]);
+                setLastRefreshedAt(new Date().toLocaleTimeString());
+                pushToast('Queue refreshed.', 'success');
+              } finally {
+                setManualRefreshing(false);
+              }
+            }}
+          >
+            <RefreshIcon className="size-3.5" />
+            <span>{manualRefreshing || listValidating || detailValidating ? 'Refreshing...' : 'Refresh'}</span>
+          </Button>
+        </>
+      }
+    >
+      {/* Queue Control Panel */}
+      <DashboardCard
+        title="Queue Controls"
+        intent="default"
+        addon={
+          <div className="flex items-center gap-3">
+            <RingProgress
+              value={reviewedCount}
+              total={Math.max(1, allTotal)}
+              size={44}
+              strokeWidth={5}
+              tone="success"
+              centerLabel={`${reviewedCount}/${allTotal}`}
+              ariaLabel={`${reviewedCount} of ${allTotal} reviewed`}
+            />
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
             <select
               aria-label="Active questionnaire"
               value={effectiveQId}
@@ -683,7 +774,7 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                 setOffset(0);
                 selectAnswer('');
               }}
-              className="min-h-[44px] sm:min-h-[36px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm max-w-full"
+              className="min-h-[44px] sm:min-h-[36px] bg-muted border border-border rounded px-3 py-1.5 text-sm font-mono text-foreground max-w-full"
             >
               {(qList || []).length === 0 ? (
                 <option value="">Loading questionnaires...</option>
@@ -695,67 +786,148 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                 ))
               )}
             </select>
-            <input
-              type="search"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search questions..."
-              aria-label="Search questions"
-              className="min-h-[44px] sm:min-h-[36px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-sm flex-1 min-w-[180px]"
-            />
-          </div>
-          <div className="flex items-center gap-2">
-            {lastRefreshedAt && (
-              <span className="text-[11px] text-slate-400 hidden sm:inline">
-                Updated {lastRefreshedAt}
-              </span>
-            )}
-            <Button size="sm" variant="ghost" onClick={() => setHelpOpen(true)}>
-              Shortcuts (?)
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={manualRefreshing || listValidating || detailValidating}
-              onClick={async () => {
-                setManualRefreshing(true);
-                try {
-                  await Promise.all([
-                    refreshList(),
-                    selectedId ? refreshDetail() : Promise.resolve(null),
-                  ]);
-                  setLastRefreshedAt(new Date().toLocaleTimeString());
-                  pushToast('Queue refreshed.', 'success');
-                } finally {
-                  setManualRefreshing(false);
-                }
-              }}
-            >
-              {manualRefreshing || listValidating || detailValidating ? 'Refreshing...' : 'Refresh'}
-            </Button>
-          </div>
-        </div>
 
-        <ProgressBar
-          value={listData?.reviewed_count || 0}
-          total={Math.max(1, listData?.all_total || 1)}
-          label="Review progress"
-          rightLabel={`${listData?.reviewed_count || 0} of ${listData?.all_total || 0} reviewed`}
-        />
+            <div className="relative flex-1 min-w-[180px]">
+              <SearchIcon className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Search questions..."
+                aria-label="Search questions"
+                className="w-full min-h-[44px] sm:min-h-[36px] bg-muted border border-border rounded pl-9 pr-3 py-1.5 text-sm text-foreground"
+              />
+            </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 relative">
+            <div className="relative">
+              <Button
+                size="sm"
+                variant={activeExtraFilterCount > 0 ? 'primary' : 'secondary'}
+                onClick={() => setFiltersOpen((o) => !o)}
+                aria-expanded={filtersOpen}
+              >
+                <FilterIcon className="size-3.5" />
+                <span>More Filters{activeExtraFilterCount > 0 ? ` (${activeExtraFilterCount})` : ''}</span>
+              </Button>
+
+              {filtersOpen && (
+                <div className="absolute right-0 mt-2 w-72 sm:w-80 z-30 bg-background border border-border rounded-lg p-4 shadow-2xl space-y-3 text-xs font-mono">
+                  <div className="flex items-center justify-between border-b border-border pb-2">
+                    <span className="font-semibold text-foreground uppercase">Filter Questions</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRiskFilter('');
+                        setAuditorFilter('');
+                        setSheetFilter('');
+                        setOnlyCommitments(false);
+                        setOnlyAttested(false);
+                        setOnlyEdited(false);
+                        setOffset(0);
+                      }}
+                      className="text-primary hover:underline cursor-pointer"
+                    >
+                      Clear all
+                    </button>
+                  </div>
+
+                  <div>
+                    <label htmlFor="flt-sheet" className="block text-muted-foreground mb-1">Sheet / Topic</label>
+                    <select
+                      id="flt-sheet"
+                      value={sheetFilter}
+                      onChange={(e) => { setSheetFilter(e.target.value); setOffset(0); }}
+                      className="w-full bg-muted border border-border rounded px-2.5 py-2 text-foreground"
+                    >
+                      <option value="">All Sheets</option>
+                      {(listData?.sheets || []).map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label htmlFor="flt-risk" className="block text-muted-foreground mb-1">Risk Level</label>
+                      <select
+                        id="flt-risk"
+                        value={riskFilter}
+                        onChange={(e) => { setRiskFilter(e.target.value); setOffset(0); }}
+                        className="w-full bg-muted border border-border rounded px-2 py-2 text-foreground"
+                      >
+                        <option value="">Any Risk</option>
+                        {['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((r) => (
+                          <option key={r} value={r}>{formatLabel(r)}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="flt-aud" className="block text-muted-foreground mb-1">Auditor</label>
+                      <select
+                        id="flt-aud"
+                        value={auditorFilter}
+                        onChange={(e) => { setAuditorFilter(e.target.value); setOffset(0); }}
+                        className="w-full bg-muted border border-border rounded px-2 py-2 text-foreground"
+                      >
+                        <option value="">Any Verdict</option>
+                        {['FAILED', 'PASSED_WITH_CAVEATS', 'PASSED', 'INSUFFICIENT_EVIDENCE'].map((v) => (
+                          <option key={v} value={v}>{formatLabel(v)}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-1">
+                    <label className="flex items-center gap-2 text-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={onlyCommitments}
+                        onChange={(e) => { setOnlyCommitments(e.target.checked); setOffset(0); }}
+                        className="h-4 w-4 accent-primary"
+                      />
+                      <span>Has Commitment Flags</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={onlyAttested}
+                        onChange={(e) => { setOnlyAttested(e.target.checked); setOffset(0); }}
+                        className="h-4 w-4 accent-primary"
+                      />
+                      <span>Human Attested Only</span>
+                    </label>
+                    <label className="flex items-center gap-2 text-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={onlyEdited}
+                        onChange={(e) => { setOnlyEdited(e.target.checked); setOffset(0); }}
+                        className="h-4 w-4 accent-primary"
+                      />
+                      <span>Has Reviewer Edit</span>
+                    </label>
+                  </div>
+
+                  <Button size="sm" variant="primary" className="w-full" onClick={() => setFiltersOpen(false)}>
+                    Apply Filters
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+
           <div className="flex flex-wrap gap-1.5">
             {FILTERS.map((f) => (
               <button
                 key={f.id || 'all'}
+                type="button"
                 onClick={() => {
                   setFilter(f.id);
                   setOffset(0);
                 }}
-                className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer min-h-[44px] sm:min-h-[34px] ${
+                className={`px-3 py-1.5 rounded text-xs font-mono font-medium border transition-colors cursor-pointer min-h-[44px] sm:min-h-[32px] ${
                   filter === f.id
-                    ? 'bg-blue-600 border-blue-500 text-white'
-                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                    ? 'bg-primary border-primary text-primary-foreground'
+                    : 'bg-muted border-border text-muted-foreground hover:text-foreground'
                 }`}
               >
                 {f.label}
@@ -763,128 +935,28 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
             ))}
           </div>
 
-          <div className="relative ml-auto">
-            <Button
-              size="sm"
-              variant={activeExtraFilterCount > 0 ? 'primary' : 'secondary'}
-              onClick={() => setFiltersOpen((o) => !o)}
-              aria-expanded={filtersOpen}
-            >
-              More Filters{activeExtraFilterCount > 0 ? ` (${activeExtraFilterCount})` : ''} ▾
-            </Button>
-
-            {filtersOpen && (
-              <div className="absolute right-0 mt-2 w-72 sm:w-80 z-30 bg-slate-900 border border-slate-700 rounded-xl p-4 shadow-2xl space-y-3 text-xs">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                  <span className="font-semibold text-white">Filter Questions</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRiskFilter('');
-                      setAuditorFilter('');
-                      setSheetFilter('');
-                      setOnlyCommitments(false);
-                      setOnlyAttested(false);
-                      setOnlyEdited(false);
-                      setOffset(0);
-                    }}
-                    className="text-blue-400 hover:underline cursor-pointer"
-                  >
-                    Clear All
-                  </button>
-                </div>
-
-                <div>
-                  <label htmlFor="flt-sheet" className="block text-slate-400 mb-1">Sheet / Category</label>
-                  <select
-                    id="flt-sheet"
-                    value={sheetFilter}
-                    onChange={(e) => { setSheetFilter(e.target.value); setOffset(0); }}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-white"
-                  >
-                    <option value="">All Sheets</option>
-                    {(listData?.sheets || []).map((s) => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label htmlFor="flt-risk" className="block text-slate-400 mb-1">Risk Level</label>
-                    <select
-                      id="flt-risk"
-                      value={riskFilter}
-                      onChange={(e) => { setRiskFilter(e.target.value); setOffset(0); }}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-white"
-                    >
-                      <option value="">Any Risk</option>
-                      {['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((r) => (
-                        <option key={r} value={r}>{formatLabel(r)}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label htmlFor="flt-aud" className="block text-slate-400 mb-1">Auditor</label>
-                    <select
-                      id="flt-aud"
-                      value={auditorFilter}
-                      onChange={(e) => { setAuditorFilter(e.target.value); setOffset(0); }}
-                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-2 text-white"
-                    >
-                      <option value="">Any Verdict</option>
-                      {['FAILED', 'PASSED_WITH_CAVEATS', 'PASSED', 'INSUFFICIENT_EVIDENCE'].map((v) => (
-                        <option key={v} value={v}>{formatLabel(v)}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 pt-1">
-                  <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={onlyCommitments}
-                      onChange={(e) => { setOnlyCommitments(e.target.checked); setOffset(0); }}
-                      className="h-4 w-4 accent-blue-500"
-                    />
-                    <span>Has Commitment Flags</span>
-                  </label>
-                  <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={onlyAttested}
-                      onChange={(e) => { setOnlyAttested(e.target.checked); setOffset(0); }}
-                      className="h-4 w-4 accent-blue-500"
-                    />
-                    <span>Human Attested Only</span>
-                  </label>
-                  <label className="flex items-center gap-2 text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={onlyEdited}
-                      onChange={(e) => { setOnlyEdited(e.target.checked); setOffset(0); }}
-                      className="h-4 w-4 accent-blue-500"
-                    />
-                    <span>Has Reviewer Edit</span>
-                  </label>
-                </div>
-
-                <Button size="sm" variant="primary" className="w-full" onClick={() => setFiltersOpen(false)}>
-                  Apply Filters
-                </Button>
-              </div>
-            )}
-          </div>
+          {items.length > 0 && (
+            <div className="pt-1 border-t border-border">
+              <SegmentedBar
+                ariaLabel="Risk mix in visible queue"
+                segments={[
+                  { label: 'Critical', value: queueRiskMix.CRITICAL, tone: 'critical' },
+                  { label: 'High', value: queueRiskMix.HIGH, tone: 'destructive' },
+                  { label: 'Med', value: queueRiskMix.MEDIUM, tone: 'warning' },
+                  { label: 'Low', value: queueRiskMix.LOW, tone: 'success' },
+                ]}
+              />
+            </div>
+          )}
         </div>
-      </div>
+      </DashboardCard>
 
       {listError && <ErrorPanel message={listError} onRetry={refreshList} />}
 
       {/* Two-pane layout on desktop; two-screen navigation on mobile */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Queue */}
-        <div className={`lg:col-span-5 space-y-2.5 ${showMobileDetail ? 'hidden lg:block' : 'block'}`}>
+        <div className={`lg:col-span-5 space-y-2.5 lg:sticky lg:top-24 lg:self-start ${showMobileDetail ? 'hidden lg:block' : 'block'}`}>
           {((!effectiveQId && (qLoading || !qList)) || (listLoading && !listData)) ? (
             <Skeleton rows={6} />
           ) : items.length === 0 ? (
@@ -893,41 +965,58 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
               description="Try clearing the search query or switching filter chips."
             />
           ) : (
-            <div className="space-y-2 max-h-[70vh] overflow-y-auto pr-1">
-              {items.map((item) => (
-                <button
-                  key={item.id}
-                  onMouseEnter={() => {
-                    if (user?.org_id && !isCacheFresh(`details-bundle:${user.org_id}:${effectiveQId}`, 30000)) {
-                      prefetchResource(`answer-detail:${user.org_id}:${item.id}`, () =>
-                        apiRequest(`/api/answers/${item.id}`)
-                      );
-                    }
-                  }}
-                  onClick={() => selectAnswer(item.id)}
-                  className={`w-full text-left p-3.5 rounded-xl border transition-colors cursor-pointer space-y-1.5 ${
-                    selectedId === item.id
-                      ? 'bg-slate-800 border-blue-500'
-                      : 'bg-slate-900 border-slate-800 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <span className="text-xs font-semibold text-blue-400">Q{item.question_index}</span>
-                    <div className="flex flex-wrap gap-1">
-                      <StatusChip status={item.answer_status} />
-                      <StatusChip status={item.risk_level} />
-                      {item.validity_status !== 'CURRENT' && <StatusChip status={item.validity_status} />}
+            <div className="space-y-2 max-h-[74vh] overflow-y-auto pr-1">
+              {items.map((item) => {
+                const riskStripe =
+                  item.risk_level === 'CRITICAL'
+                    ? 'border-l-4 border-l-critical'
+                    : item.risk_level === 'HIGH'
+                    ? 'border-l-4 border-l-destructive'
+                    : item.risk_level === 'MEDIUM'
+                    ? 'border-l-4 border-l-warning'
+                    : 'border-l-4 border-l-success';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onMouseEnter={() => {
+                      if (user?.org_id && !isCacheFresh(`details-bundle:${user.org_id}:${effectiveQId}`, 30000)) {
+                        prefetchResource(`answer-detail:${user.org_id}:${item.id}`, () =>
+                          apiRequest(`/api/answers/${item.id}`)
+                        );
+                      }
+                    }}
+                    onClick={() => selectAnswer(item.id)}
+                    className={`w-full text-left p-3.5 rounded border transition-colors cursor-pointer space-y-1.5 ${riskStripe} ${
+                      selectedId === item.id
+                        ? 'bg-accent border-primary'
+                        : 'bg-background border-border hover:border-foreground/30'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-xs font-mono font-semibold text-primary">
+                        Q{item.question_index}
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        <StatusChip status={item.answer_status} />
+                        <StatusChip status={item.risk_level} />
+                        {item.validity_status !== 'CURRENT' && <StatusChip status={item.validity_status} />}
+                      </div>
                     </div>
-                  </div>
-                  <div className="text-sm text-slate-100 line-clamp-2">{item.question_text}</div>
-                </button>
-              ))}
+                    <div className="text-sm text-foreground line-clamp-2">{item.question_text}</div>
+                    {item.commitment_count > 0 && (
+                      <div className="text-[11px] font-mono text-warning">
+                        {item.commitment_count} commitment flag{item.commitment_count > 1 ? 's' : ''}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
 
-          {/* Pagination */}
           {(listData?.total || 0) > limit && (
-            <div className="flex items-center justify-between pt-2 text-xs text-slate-400">
+            <div className="flex items-center justify-between pt-2 text-xs font-mono text-muted-foreground">
               <Button
                 size="sm"
                 variant="secondary"
@@ -959,7 +1048,8 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
               return (
                 <EmptyState
                   title="Select a question from the queue"
-                  description="Inspect claim-level evidence, risk explanations, commitment flags, and approve or edit answers. Press ? for keyboard shortcuts."
+                  description="Inspect claim-level evidence, 7 confidence sub-scores, commitment flags, and approve or edit answers. Press ? for shortcuts."
+                  icon={QueueIcon}
                 />
               );
             }
@@ -968,20 +1058,19 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
             }
             if (!activeAns && previewItem) {
               return (
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 sm:p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs text-slate-400">
-                      Q{previewItem.question_index} · {previewItem.sheet_name} Row {previewItem.row_index}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                <DashboardCard
+                  title={`Q${previewItem.question_index} · ${previewItem.sheet_name} Row ${previewItem.row_index}`}
+                >
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-1.5">
                       <StatusChip status={previewItem.answer_status} />
                       <StatusChip status={previewItem.risk_level} />
                       {previewItem.validity_status && <StatusChip status={previewItem.validity_status} />}
                     </div>
+                    <h3 className="text-base font-semibold text-foreground">{previewItem.question_text}</h3>
+                    <Skeleton rows={4} />
                   </div>
-                  <h3 className="text-base font-semibold text-white">{previewItem.question_text}</h3>
-                  <Skeleton rows={4} />
-                </div>
+                </DashboardCard>
               );
             }
             if (!activeAns && (detailLoading || !detailError)) {
@@ -989,341 +1078,395 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
             }
             return null;
           })()}
-          {activeAns ? (
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 sm:p-5 space-y-5">
-              <div className="flex items-center justify-between gap-2 lg:hidden">
-                <Button size="sm" variant="secondary" onClick={() => selectAnswer('')}>
-                  ← Back to queue
-                </Button>
-              </div>
 
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-slate-400">
-                    Q{activeAns.question_index} · {activeAns.sheet_name} Row {activeAns.row_index}
+          {activeAns ? (
+            <DashboardCard
+              title={`Q${activeAns.question_index} · ${activeAns.sheet_name} Row ${activeAns.row_index}`}
+              intent={
+                activeAns.risk_level === 'CRITICAL'
+                  ? 'critical'
+                  : activeAns.risk_level === 'HIGH'
+                  ? 'destructive'
+                  : activeAns.risk_level === 'MEDIUM'
+                  ? 'warning'
+                  : 'success'
+              }
+              addon={
+                <Button size="sm" variant="secondary" onClick={() => setHistoryOpen(true)}>
+                  <HistoryIcon className="size-3.5" />
+                  <span>
+                    History (
+                    {Math.max(
+                      1,
+                      (detailData?.audit_history?.length || 0) +
+                        (detailData?.approvals?.length || 0) +
+                        (detailData?.task_history?.length || 0) +
+                        (detailData?.evidence_history?.length || 0)
+                    )}
+                    )
                   </span>
+                </Button>
+              }
+            >
+              <div className="space-y-5">
+                <div className="flex items-center justify-between gap-2 lg:hidden">
+                  <Button size="sm" variant="secondary" onClick={() => selectAnswer('')}>
+                    Back to queue
+                  </Button>
+                </div>
+
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <StatusChip status={activeAns.answer_status} />
                     <StatusChip status={activeAns.risk_level} />
                     <StatusChip status={activeAns.validity_status} />
+                  </div>
+                  <h2 className="text-base sm:text-lg font-semibold text-foreground prose-measure">
+                    {activeAns.question_text}
+                  </h2>
+                </div>
+
+                {(detailData?.approvals || []).length > 0 && activeAns.validity_status !== 'CURRENT' && (
+                  <div className="bg-destructive/15 border border-destructive/60 rounded p-3 text-xs space-y-1">
+                    <div className="font-mono font-semibold text-destructive">
+                      Historical Approval Preserved, Current Answer Stale ({activeAns.validity_status})
+                    </div>
+                    <div className="text-foreground/90">
+                      Originally approved by {detailData.approvals[0].approver_name} at{' '}
+                      {detailData.approvals[0].risk_at_approval} risk. Revalidate before exporting.
+                    </div>
+                  </div>
+                )}
+
+                {isVerifying && (
+                  <div
+                    role="status"
+                    className="bg-primary/15 border border-primary/60 rounded p-3.5 text-xs font-mono text-foreground flex items-center gap-3"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-4 w-4 rounded-full border-2 border-primary border-t-transparent animate-spin shrink-0"
+                    />
+                    <span>
+                      Verifying your edit in the background (claims, commitment firewall, and auditor). You can switch to other questions while this completes.
+                    </span>
+                  </div>
+                )}
+
+                {!isVerifying && activeVerifyErr && (
+                  <div
+                    role="alert"
+                    className="bg-destructive/15 border border-destructive rounded p-3.5 text-xs text-foreground flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <span>Background verification failed: {activeVerifyErr}</span>
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => setHistoryOpen(true)}
+                      loading={busyAction === 'edit'}
+                      onClick={() => handleSaveEdit(activeVerify?.text || editText)}
                     >
-                      History ({Math.max(1, (detailData?.audit_history?.length || 0) + (detailData?.approvals?.length || 0) + (detailData?.task_history?.length || 0) + (detailData?.evidence_history?.length || 0))})
+                      Retry Verification
                     </Button>
                   </div>
-                </div>
-                <h3 className="text-base font-semibold text-white">{activeAns.question_text}</h3>
-              </div>
+                )}
 
-              {/* Historical Approval vs Stale Validity */}
-              {(detailData?.approvals || []).length > 0 && activeAns.validity_status !== 'CURRENT' && (
-                <div className="bg-red-950/60 border border-red-800 rounded-xl p-3 text-xs space-y-1">
-                  <div className="font-semibold text-red-200">
-                    Historical Approval Preserved, Current Answer Stale ({activeAns.validity_status})
+                {blockingReasons.length > 0 && (
+                  <div className="bg-warning/10 border border-warning/60 rounded p-3 space-y-1 text-xs">
+                    <div className="font-mono font-semibold text-warning uppercase">
+                      Why approval is currently blocked
+                    </div>
+                    {blockingReasons.map((r, i) => (
+                      <div key={i} className="text-foreground/90 flex items-start gap-2">
+                        <Bullet size="sm" variant="warning" className="mt-1.5" />
+                        <span>{r}</span>
+                      </div>
+                    ))}
+                    <div className="text-muted-foreground pt-1">
+                      Edit and re-verify the response, request missing evidence, or use Admin Override below if non-critical.
+                    </div>
                   </div>
-                  <div className="text-red-300">
-                    Originally approved by {detailData.approvals[0].approver_name} at{' '}
-                    {detailData.approvals[0].risk_at_approval} risk. Revalidate before exporting.
-                  </div>
-                </div>
-              )}
+                )}
 
-              {/* Background Verifying Status / Failure Retry */}
-              {isVerifying && (
-                <div
-                  role="status"
-                  className="bg-blue-950/60 border border-blue-700/70 rounded-xl p-3.5 text-xs text-blue-100 flex items-center gap-3"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="h-4 w-4 rounded-full border-2 border-blue-300 border-t-transparent animate-spin shrink-0"
+                {/* Answer Editor (Comfortable sans prose measure) */}
+                <div className="space-y-2.5">
+                  <label htmlFor="ans-editor" className="block text-xs font-mono text-muted-foreground">
+                    Draft / Edited Response (saving re-runs claim verification, commitment firewall, and auditor)
+                  </label>
+                  <textarea
+                    ref={editBoxRef}
+                    id="ans-editor"
+                    rows={5}
+                    value={editText}
+                    onChange={(e) => setEditText(e.target.value)}
+                    disabled={isVerifying}
+                    className="w-full max-w-[72ch] bg-muted border border-border rounded p-3 text-sm font-sans text-foreground leading-relaxed disabled:opacity-60"
                   />
-                  <span>
-                    Verifying your edit in the background (claims, commitment firewall, and auditor). You can switch to other questions while this completes; approval unlocks once verification finishes.
-                  </span>
-                </div>
-              )}
 
-              {!isVerifying && activeVerifyErr && (
-                <div
-                  role="alert"
-                  className="bg-red-950/60 border border-red-800 rounded-xl p-3.5 text-xs text-red-200 flex flex-wrap items-center justify-between gap-3"
-                >
-                  <span>Background verification failed: {activeVerifyErr}</span>
-                  <Button
-                    size="sm"
-                    variant="warning"
-                    loading={busyAction === 'edit'}
-                    onClick={() => handleSaveEdit(activeVerify?.text || editText)}
-                  >
-                    Retry Verification
-                  </Button>
-                </div>
-              )}
-
-              {/* Human Attestation Banner */}
-              {savedAtt.attested && (
-                <div className="bg-amber-950/50 border border-amber-700/80 rounded-xl p-3.5 text-xs space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-amber-200">
-                      {savedAtt.label || `attested by ${savedAtt.attested_by}, no document evidence`}
-                    </span>
-                    {savedAtt.requires_admin_approval && (
-                      <StatusChip status="HIGH" label="Compliance: Admin Approval Required" />
+                  <div className="bg-accent border border-border rounded p-3 space-y-2">
+                    <label className="flex items-center gap-2.5 text-xs font-mono text-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={attestChecked}
+                        disabled={isVerifying}
+                        onChange={(e) => setAttestChecked(e.target.checked)}
+                        className="h-4 w-4 rounded accent-primary"
+                      />
+                      <span>Attest without document evidence (human attestation — labeled in exports &amp; audit trail)</span>
+                    </label>
+                    {attestChecked && (
+                      <div className="space-y-1.5 pl-6">
+                        <input
+                          type="text"
+                          value={attestReason}
+                          disabled={isVerifying}
+                          onChange={(e) => setAttestReason(e.target.value)}
+                          placeholder="Required written attestation reason (e.g., Confirmed with Infra Lead)"
+                          className="w-full min-h-[44px] sm:min-h-[36px] bg-muted border border-border rounded px-3 py-1.5 text-xs text-foreground"
+                        />
+                        {attestInvalid && (
+                          <div className="text-[11px] font-mono text-warning">
+                            Enter at least 5 characters explaining the attestation.
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {savedAtt.attested && (
+                      <div className="text-xs font-mono text-attested pt-1">
+                        Active attestation: {savedAtt.label}
+                        {savedAtt.reason ? ` — "${savedAtt.reason}"` : ''}
+                        {savedAtt.requires_admin_approval && ' (Compliance topic: Admin approval required)'}
+                      </div>
                     )}
                   </div>
-                  {savedAtt.reason && <div className="text-amber-100/90">Reason: {savedAtt.reason}</div>}
-                </div>
-              )}
 
-              {/* Blocked Guidance */}
-              {isBlocked && blockingReasons.length > 0 && (
-                <div className="bg-amber-950/50 border border-amber-700/70 rounded-xl p-3.5 text-xs space-y-1.5">
-                  <div className="font-semibold text-amber-200">Why Approval Is Blocked &amp; How to Fix</div>
-                  <ul className="list-disc pl-4 space-y-1 text-amber-100/90">
-                    {blockingReasons.map((r, i) => (
-                      <li key={i}>{r}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Editable Answer Box */}
-              <div className="space-y-2">
-                <label htmlFor="answer-editor" className="block text-xs text-slate-400">
-                  Draft / Edited Response (saving re-runs claim verification, commitment firewall, and auditor)
-                </label>
-                <textarea
-                  id="answer-editor"
-                  ref={editBoxRef}
-                  rows={4}
-                  value={editText}
-                  onChange={(e) => setEditText(e.target.value)}
-                  placeholder="INSUFFICIENT EVIDENCE — no fabricated answer generated."
-                  className="w-full bg-slate-950 border border-slate-700 rounded-lg p-3 text-sm text-slate-100"
-                />
-                {/* Attest without document evidence */}
-                <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3 space-y-2">
-                  <label className="flex items-center gap-2.5 text-xs text-slate-200 cursor-pointer min-h-[32px]">
-                    <input
-                      id="attest-checkbox"
-                      type="checkbox"
-                      checked={attestChecked}
-                      onChange={(e) => setAttestChecked(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-amber-500"
-                    />
-                    <span className="font-medium">Attest without document evidence</span>
-                  </label>
-                  {attestChecked && (
-                    <div className="space-y-1">
-                      <label htmlFor="attest-reason" className="block text-[11px] text-amber-300">
-                        Written attestation reason (required, logged to audit trail; compliance topics require Admin approval)
-                      </label>
-                      <input
-                        id="attest-reason"
-                        type="text"
-                        value={attestReason}
-                        onChange={(e) => setAttestReason(e.target.value)}
-                        placeholder="e.g., Confirmed with Infra Lead during Q4 engineering review (at least 5 chars)"
-                        className="w-full min-h-[44px] sm:min-h-[36px] bg-slate-900 border border-amber-700/70 rounded-lg px-3 py-1.5 text-xs text-white"
-                      />
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    loading={busyAction === 'edit'}
-                    disabled={!editText.trim() || isVerifying || attestInvalid}
-                    onClick={() => handleSaveEdit()}
-                  >
-                    {isVerifying ? 'Verifying...' : 'Save & Re-Verify'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      setEvidenceDesc(`Provide authoritative evidence for Q${activeAns.question_index}: ${activeAns.question_text}`);
-                      setEvidenceModalOpen(true);
-                    }}
-                  >
-                    Request Evidence
-                  </Button>
-                </div>
-              </div>
-
-              {/* Claim Chips (click to expand exact passage) */}
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-slate-300">
-                  Atomic Claims ({claims.length}) — click a claim to inspect its passage
-                </div>
-                {claims.length === 0 ? (
-                  <p className="text-xs text-slate-400">No claims decomposed (insufficient evidence).</p>
-                ) : (
-                  <div className="space-y-2">
-                    {claims.map((c) => {
-                      const expanded = expandedClaimId === c.id;
-                      return (
-                        <div key={c.id} className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => setExpandedClaimId(expanded ? '' : c.id)}
-                            className="w-full text-left p-3 flex items-start justify-between gap-2 hover:bg-slate-900/70 cursor-pointer"
-                          >
-                            <span className="text-xs text-slate-100 font-medium">{c.claim_text}</span>
-                            <StatusChip status={c.status} />
-                          </button>
-                          {expanded && (
-                            <div className="px-3 pb-3 pt-1 border-t border-slate-800/80 text-xs space-y-1.5">
-                              <div className="text-slate-300">{c.rationale}</div>
-                              {c.status === 'HUMAN_ATTESTED' && (
-                                <div className="text-amber-300 bg-amber-950/40 border border-amber-800/60 rounded-lg p-2">
-                                  {savedAtt.label || `attested by ${savedAtt.attested_by || 'Reviewer'}, no document evidence`}
-                                  {savedAtt.reason ? ` — ${savedAtt.reason}` : ''}
-                                </div>
-                              )}
-                              {c.doc_title ? (
-                                <div className="bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-1">
-                                  <div className="text-blue-300 font-semibold">
-                                    {c.doc_title} · {c.page_or_section}
-                                  </div>
-                                  <div className="text-slate-400">
-                                    Evidence Date: {c.evidence_date || '—'} · Expiry: {c.expiry_date || '—'} · Scope:{' '}
-                                    {c.applicable_scope || 'Unspecified'}
-                                  </div>
-                                  <p className="text-slate-200 whitespace-pre-wrap pt-1">{c.passage_text}</p>
-                                </div>
-                              ) : c.status !== 'HUMAN_ATTESTED' ? (
-                                <div className="text-red-300">No backing passage linked to this claim.</div>
-                              ) : null}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Commitment Flags */}
-              {commFlags.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-red-300">
-                    Commitment Firewall — Potential Commitments for Human Review (Not Legal Advice)
-                  </div>
-                  {commFlags.map((f, i) => (
-                    <div key={i} className="bg-red-950/40 border border-red-800/70 rounded-xl p-3 text-xs space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-red-200">
-                          {formatLabel(f.commitment_type)} · Reviewer: {formatLabel(f.recommended_reviewer)}
-                        </span>
-                        <StatusChip status={f.risk_class} label={`${formatLabel(f.risk_class)}${!f.override_allowed ? ' (No Override)' : ''}`} />
-                      </div>
-                      <div className="text-slate-200">{f.explanation}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Second-Pass Auditor */}
-              {activeAns.auditor_findings?.verdict && (
-                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-200">
-                      Second-Pass Auditor ({activeAns.auditor_findings.auditor_model})
-                    </span>
-                    <StatusChip status={activeAns.auditor_findings.verdict} />
-                  </div>
-                  <div className="text-slate-300">{activeAns.auditor_findings.challenge}</div>
-                  {activeAns.auditor_findings.suggested_correction && (
-                    <div className="text-amber-300">
-                      Suggested fix: {activeAns.auditor_findings.suggested_correction}
-                    </div>
-                  )}
-                  {(activeAns.model_info?.fallback || activeAns.auditor_findings?.fallback) && (
-                    <div className="text-[11px] text-slate-400 pt-1">
-                      Note: Live LLM quota was temporarily rate-limited (429); deterministic grounded lexical fallback completed this check safely.
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Consistency Flags */}
-              {(activeAns.consistency_flags || []).length > 0 && (
-                <div className="bg-amber-950/40 border border-amber-700/60 rounded-xl p-3 text-xs text-amber-200 space-y-1">
-                  <div className="font-semibold">Cross-Answer Consistency Warning</div>
-                  {activeAns.consistency_flags.map((cf, i) => (
-                    <div key={i}>
-                      {cf.topic} (conflicts with Q{cf.conflicts_with_question_index}): {cf.message}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Approve / Override / Reject Footer */}
-              <div className="pt-3 border-t border-slate-800 space-y-3">
-                {isBlocked && !hasCriticalCommitment && isAdmin && (
-                  <input
-                    value={overrideReason}
-                    onChange={(e) => setOverrideReason(e.target.value)}
-                    placeholder="Admin override rationale (logged permanently to audit trail)"
-                    className="w-full min-h-[44px] sm:min-h-[36px] bg-slate-950 border border-amber-700/70 rounded-lg px-3 py-1.5 text-xs"
-                  />
-                )}
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="success"
-                    loading={busyAction === 'approve'}
-                    disabled={
-                      isVerifying ||
-                      hasCriticalCommitment ||
-                      attestInvalid ||
-                      (attBlockedForRole && !isDirty) ||
-                      (isBlocked && !canDirectAdminComplianceApprove && !isDirty)
-                    }
-                    onClick={() => handleApproveOrEditApprove(false)}
-                  >
-                    {isVerifying
-                      ? 'Verifying...'
-                      : isDirty
-                      ? 'Save & Verify'
-                      : canDirectAdminComplianceApprove
-                      ? 'Admin Approve Attestation'
-                      : 'Approve'}
-                  </Button>
-                  {isBlocked && !canDirectAdminComplianceApprove && !hasCriticalCommitment && isAdmin && !isVerifying && (
+                  <div className="flex flex-wrap gap-2">
                     <Button
-                      variant="warning"
-                      loading={busyAction === 'override'}
-                      disabled={!overrideReason.trim()}
-                      onClick={() => handleApproveOrEditApprove(true)}
+                      size="sm"
+                      variant={isDirty ? 'primary' : 'secondary'}
+                      loading={busyAction === 'edit' || isVerifying}
+                      disabled={isVerifying || !editText.trim() || attestInvalid}
+                      onClick={() => handleSaveEdit()}
                     >
-                      Admin Override &amp; Approve
+                      {isVerifying ? 'Verifying in Background...' : 'Save & Re-Verify'}
                     </Button>
-                  )}
-                  <Button variant="danger" onClick={() => setRejectModalOpen(true)}>
-                    Reject
-                  </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={isVerifying}
+                      onClick={() => {
+                        setEvidenceDesc(
+                          `Provide authoritative evidence to resolve verification gaps on Q${activeAns.question_index}: ${activeAns.question_text}`
+                        );
+                        setEvidenceModalOpen(true);
+                      }}
+                    >
+                      Request Evidence
+                    </Button>
+                  </div>
                 </div>
-              </div>
 
-              {(detailData?.approvals || []).length > 0 && (
-                <div className="pt-3 border-t border-slate-800 text-xs space-y-1">
-                  <div className="font-semibold text-slate-300">Immutable Historical Approval Record</div>
-                  {detailData.approvals.map((ap) => (
-                    <div key={ap.id} className="text-slate-400">
-                      {ap.decision} by <span className="text-slate-200">{ap.approver_name}</span> ({ap.approver_role})
-                      {ap.was_override ? ` [OVERRIDE: ${ap.override_reason}]` : ''} · Risk: {ap.risk_at_approval}
+                {/* Atomic Claims Grouped by Status */}
+                <div className="space-y-2.5">
+                  <div className="text-xs font-mono font-semibold uppercase tracking-wide text-muted-foreground">
+                    Atomic Claims ({claims.length}) — click to inspect evidence passage
+                  </div>
+                  {claims.length === 0 ? (
+                    <div className="text-xs font-mono text-muted-foreground bg-accent border border-border rounded p-3">
+                      {isVerifying
+                        ? 'Re-decomposing and checking claims in background...'
+                        : 'No claims decomposed (insufficient evidence).'}
                     </div>
-                  ))}
+                  ) : (
+                    <div className="space-y-3">
+                      {groupedClaims.map(([statusKey, list]) => (
+                        <div key={statusKey} className="space-y-1.5">
+                          <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground uppercase">
+                            <span>{formatLabel(statusKey)} ({list.length})</span>
+                          </div>
+                          {list.map((c) => {
+                            const expanded = expandedClaimId === c.id;
+                            return (
+                              <div key={c.id} className="bg-accent border border-border rounded p-3 space-y-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedClaimId(expanded ? '' : c.id)}
+                                  className="w-full text-left flex items-start justify-between gap-2 cursor-pointer"
+                                >
+                                  <span className="text-sm text-foreground prose-measure">{c.claim_text}</span>
+                                  <StatusChip status={c.status} />
+                                </button>
+                                {expanded && (
+                                  <div className="pt-2 border-t border-border text-xs space-y-2">
+                                    {c.rationale && (
+                                      <div className="text-warning font-mono">Why: {c.rationale}</div>
+                                    )}
+                                    {c.status === 'HUMAN_ATTESTED' && (
+                                      <div className="text-attested bg-attested/10 border border-attested/40 rounded p-2 font-mono">
+                                        {savedAtt.label || `attested by ${savedAtt.attested_by || 'Reviewer'}, no document evidence`}
+                                        {savedAtt.reason ? ` — ${savedAtt.reason}` : ''}
+                                      </div>
+                                    )}
+                                    {c.doc_title ? (
+                                      <div className="bg-card border border-border rounded p-2.5 space-y-1">
+                                        <div className="text-primary font-mono font-semibold">
+                                          {c.doc_title} · {c.page_or_section}
+                                        </div>
+                                        <div className="text-muted-foreground font-mono text-[11px]">
+                                          Evidence Date: {c.evidence_date || '—'} · Expiry: {c.expiry_date || '—'} · Scope:{' '}
+                                          {c.applicable_scope || 'Unspecified'}
+                                        </div>
+                                        <p className="text-foreground/90 whitespace-pre-wrap pt-1 prose-measure text-sm">
+                                          {c.passage_text}
+                                        </p>
+                                      </div>
+                                    ) : c.status !== 'HUMAN_ATTESTED' ? (
+                                      <div className="text-destructive font-mono">No backing passage linked to this claim.</div>
+                                    ) : null}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+
+                {/* 7 Confidence Sub-Scores Meter Group */}
+                {activeAns.sub_scores && Object.keys(activeAns.sub_scores).length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-mono font-semibold uppercase tracking-wide text-muted-foreground">
+                      Confidence Breakdown
+                    </div>
+                    <MeterGroup subScores={activeAns.sub_scores} />
+                  </div>
+                )}
+
+                {/* Commitment Flags */}
+                {commFlags.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-mono font-semibold text-destructive uppercase">
+                      Commitment Firewall — Potential Commitments for Human Review (Not Legal Advice)
+                    </div>
+                    {commFlags.map((f, i) => (
+                      <div key={i} className="bg-destructive/10 border border-destructive/50 rounded p-3 text-xs space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-foreground">
+                            {formatLabel(f.commitment_type)} · Reviewer: {formatLabel(f.recommended_reviewer)}
+                          </span>
+                          <StatusChip
+                            status={f.risk_class}
+                            label={`${formatLabel(f.risk_class)}${!f.override_allowed ? ' (No Override)' : ''}`}
+                          />
+                        </div>
+                        <div className="text-foreground/90 prose-measure">{f.explanation}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Second-Pass Auditor */}
+                {activeAns.auditor_findings?.verdict && (
+                  <div className="bg-accent border border-border rounded p-3 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-foreground">
+                        Second-Pass Auditor ({activeAns.auditor_findings.auditor_model})
+                      </span>
+                      <StatusChip status={activeAns.auditor_findings.verdict} />
+                    </div>
+                    <div className="text-foreground/85 prose-measure">{activeAns.auditor_findings.challenge}</div>
+                    {activeAns.auditor_findings.suggested_correction && (
+                      <div className="text-warning font-mono">
+                        Suggested fix: {activeAns.auditor_findings.suggested_correction}
+                      </div>
+                    )}
+                    {(activeAns.model_info?.fallback || activeAns.auditor_findings?.fallback) && (
+                      <div className="text-[11px] font-mono text-muted-foreground pt-1">
+                        Note: Live LLM quota was temporarily rate-limited (429); deterministic grounded lexical fallback completed this check safely.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Cross-Answer Consistency */}
+                {(activeAns.consistency_flags || []).length > 0 && (
+                  <div className="bg-warning/10 border border-warning/60 rounded p-3 text-xs text-warning space-y-1">
+                    <div className="font-mono font-semibold uppercase">Cross-Answer Consistency Warning</div>
+                    {activeAns.consistency_flags.map((cf, i) => (
+                      <div key={i}>
+                        {cf.topic} (conflicts with Q{cf.conflicts_with_question_index}): {cf.message}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Action Footer + Shortcut Hints */}
+                <div className="pt-3 border-t border-border space-y-3">
+                  {isBlocked && !hasCriticalCommitment && isAdmin && (
+                    <input
+                      value={overrideReason}
+                      onChange={(e) => setOverrideReason(e.target.value)}
+                      placeholder="Admin override rationale (logged permanently to audit trail)"
+                      className="w-full min-h-[44px] sm:min-h-[36px] bg-muted border border-warning/70 rounded px-3 py-1.5 text-xs text-foreground"
+                    />
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="success"
+                      loading={busyAction === 'approve'}
+                      disabled={
+                        isVerifying ||
+                        hasCriticalCommitment ||
+                        attestInvalid ||
+                        (attBlockedForRole && !isDirty) ||
+                        (isBlocked && !canDirectAdminComplianceApprove && !isDirty)
+                      }
+                      onClick={() => handleApproveOrEditApprove(false)}
+                    >
+                      {isVerifying
+                        ? 'Verifying...'
+                        : isDirty
+                        ? 'Save & Verify'
+                        : canDirectAdminComplianceApprove
+                        ? 'Admin Approve Attestation'
+                        : 'Approve'}
+                    </Button>
+                    {isBlocked && !canDirectAdminComplianceApprove && !hasCriticalCommitment && isAdmin && !isVerifying && (
+                      <Button
+                        variant="warning"
+                        loading={busyAction === 'override'}
+                        disabled={!overrideReason.trim()}
+                        onClick={() => handleApproveOrEditApprove(true)}
+                      >
+                        Admin Override &amp; Approve
+                      </Button>
+                    )}
+                    <Button variant="danger" onClick={() => setRejectModalOpen(true)}>
+                      Reject
+                    </Button>
+                    <div className="ml-auto hidden sm:flex items-center gap-2 text-[11px] font-mono text-muted-foreground">
+                      <span><Kbd>J</Kbd>/<Kbd>K</Kbd> nav</span>
+                      <span><Kbd>A</Kbd> approve</span>
+                      <span><Kbd>R</Kbd> reject</span>
+                      <span><Kbd>E</Kbd> edit</span>
+                    </div>
+                  </div>
+                </div>
+
+                {(detailData?.approvals || []).length > 0 && (
+                  <div className="pt-3 border-t border-border text-xs font-mono space-y-1">
+                    <div className="font-semibold text-foreground uppercase">Immutable Historical Approval Record</div>
+                    {detailData.approvals.map((ap) => (
+                      <div key={ap.id} className="text-muted-foreground">
+                        {ap.decision} by <span className="text-foreground">{ap.approver_name}</span> ({ap.approver_role})
+                        {ap.was_override ? ` [OVERRIDE: ${ap.override_reason}]` : ''} · Risk: {ap.risk_at_approval}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </DashboardCard>
           ) : null}
         </div>
       </div>
@@ -1337,40 +1480,37 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
       >
         {activeAns && (
           <div className="space-y-4 text-xs">
-            <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1">
-              <div className="font-semibold text-slate-200">{activeAns.question_text}</div>
-              <div className="text-slate-400">
-                Current Status: <span className="text-slate-200">{formatLabel(activeAns.answer_status)}</span> ·{' '}
-                Risk: <span className="text-slate-200">{formatLabel(activeAns.risk_level)}</span> ·{' '}
-                Validity: <span className="text-slate-200">{formatLabel(activeAns.validity_status)}</span>
+            <div className="bg-accent border border-border rounded p-3 space-y-1">
+              <div className="font-semibold text-foreground">{activeAns.question_text}</div>
+              <div className="text-muted-foreground font-mono">
+                Status: {formatLabel(activeAns.answer_status)} · Risk: {formatLabel(activeAns.risk_level)} · Validity:{' '}
+                {formatLabel(activeAns.validity_status)}
               </div>
               {activeAns.updated_at && (
-                <div className="text-slate-500">
-                  Last Updated: {new Date(activeAns.updated_at).toLocaleString()}
+                <div className="text-muted-foreground font-mono text-[11px]">
+                  Updated: {new Date(activeAns.updated_at).toLocaleString()}
                 </div>
               )}
             </div>
 
             {(detailData?.approvals || []).length > 0 && (
               <div className="space-y-2">
-                <div className="font-semibold uppercase text-slate-400">Approval Decisions</div>
+                <div className="font-mono font-semibold uppercase text-muted-foreground">Approval Decisions</div>
                 {detailData.approvals.map((ap) => (
-                  <div key={ap.id} className="bg-slate-950 border border-emerald-900/50 rounded-lg p-2.5 space-y-1">
+                  <div key={ap.id} className="bg-accent border border-success/40 rounded p-2.5 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <StatusChip status={ap.decision} />
-                      <span className="text-slate-400">
+                      <span className="text-muted-foreground font-mono">
                         {ap.created_at ? new Date(ap.created_at).toLocaleString() : '—'}
                       </span>
                     </div>
-                    <div className="text-slate-200">
+                    <div className="text-foreground font-mono">
                       {ap.approver_name} ({formatLabel(ap.approver_role)}) · Risk: {formatLabel(ap.risk_at_approval)}
                     </div>
-                    {ap.was_override && (
-                      <div className="text-amber-300">Override Reason: {ap.override_reason}</div>
-                    )}
-                    {ap.notes && <div className="text-slate-400">Notes: {ap.notes}</div>}
+                    {ap.was_override && <div className="text-warning">Override: {ap.override_reason}</div>}
+                    {ap.notes && <div className="text-muted-foreground">Notes: {ap.notes}</div>}
                     {ap.approved_text && (
-                      <div className="text-slate-400 italic break-words">
+                      <div className="text-muted-foreground italic break-words">
                         Snapshot: "{String(ap.approved_text).slice(0, 180)}"
                       </div>
                     )}
@@ -1381,22 +1521,19 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
 
             {(detailData?.task_history || []).length > 0 && (
               <div className="space-y-2">
-                <div className="font-semibold uppercase text-slate-400">Evidence Tasks &amp; Requests</div>
+                <div className="font-mono font-semibold uppercase text-muted-foreground">Evidence Tasks</div>
                 {detailData.task_history.map((t) => (
-                  <div key={t.id} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                  <div key={t.id} className="bg-accent border border-border rounded p-2.5 space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-blue-300">{t.title}</span>
+                      <span className="font-medium text-primary">{t.title}</span>
                       <StatusChip status={t.status} />
                     </div>
-                    <div className="text-slate-400">
+                    <div className="text-muted-foreground font-mono">
                       {formatLabel(t.task_type)} · Priority: {formatLabel(t.priority)}
                       {t.assigned_owner ? ` · Owner: ${t.assigned_owner}` : ''}
                     </div>
                     {t.resolved_by_version_id && (
-                      <div className="text-emerald-300">Resolved with uploaded evidence document</div>
-                    )}
-                    {t.created_at && (
-                      <div className="text-slate-500">{new Date(t.created_at).toLocaleString()}</div>
+                      <div className="text-success font-mono">Resolved with uploaded evidence document</div>
                     )}
                   </div>
                 ))}
@@ -1404,39 +1541,38 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
             )}
 
             <div className="space-y-2">
-              <div className="font-semibold uppercase text-slate-400">Modification Timeline</div>
+              <div className="font-mono font-semibold uppercase text-muted-foreground">Modification Timeline</div>
               {(detailData?.audit_history || []).length === 0 ? (
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                <div className="bg-accent border border-border rounded p-2.5 space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-100">Initial Seed / Draft Baseline</span>
-                    <span className="text-slate-400">
+                    <span className="font-mono font-semibold text-foreground">Initial Seed / Draft Baseline</span>
+                    <span className="text-muted-foreground font-mono">
                       {activeAns.created_at ? new Date(activeAns.created_at).toLocaleString() : 'Seeded'}
                     </span>
                   </div>
-                  <div className="text-slate-400">
-                    Generator: {activeAns.model_info?.generator_model || 'Deterministic Mock / Gemini'} ·{' '}
-                    Claims decomposed: {claims.length}
+                  <div className="text-muted-foreground font-mono">
+                    Generator: {activeAns.model_info?.generator_model || 'Deterministic Mock / Gemini'} · Claims: {claims.length}
                   </div>
                   {activeAns.draft_text && (
-                    <div className="text-slate-300 break-words">
+                    <div className="text-foreground/85 break-words">
                       Draft: "{String(activeAns.draft_text).slice(0, 200)}"
                     </div>
                   )}
                 </div>
               ) : (
                 detailData.audit_history.map((h, i) => (
-                  <div key={i} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                  <div key={i} className="bg-accent border border-border rounded p-2.5 space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-1">
-                      <span className="font-semibold text-slate-100">{formatLabel(h.action)}</span>
-                      <span className="text-slate-400">
+                      <span className="font-mono font-semibold text-foreground">{formatLabel(h.action)}</span>
+                      <span className="text-muted-foreground font-mono">
                         {h.created_at ? new Date(h.created_at).toLocaleString() : '—'}
                       </span>
                     </div>
-                    <div className="text-slate-400">
+                    <div className="text-muted-foreground font-mono">
                       By {h.actor} ({formatLabel(h.actor_role)})
                     </div>
                     {h.payload && Object.keys(h.payload).length > 0 && (
-                      <div className="text-slate-300 space-y-0.5 break-words pt-1 border-t border-slate-800/70">
+                      <div className="text-foreground/85 space-y-0.5 break-words pt-1 border-t border-border">
                         {h.payload.answer_status && (
                           <div>
                             Status: {formatLabel(h.payload.answer_status)}
@@ -1448,11 +1584,11 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
                         {h.payload.override_reason && <div>Override Reason: {h.payload.override_reason}</div>}
                         {h.payload.attestation_reason && <div>Attestation: {h.payload.attestation_reason}</div>}
                         {h.payload.attestation_info?.label && (
-                          <div className="text-amber-300">{h.payload.attestation_info.label}</div>
+                          <div className="text-attested">{h.payload.attestation_info.label}</div>
                         )}
                         {h.payload.filename && <div>Evidence file: {h.payload.filename}</div>}
                         {h.payload.text && (
-                          <div className="text-slate-400">Text: "{String(h.payload.text).slice(0, 220)}"</div>
+                          <div className="text-muted-foreground">Text: "{String(h.payload.text).slice(0, 220)}"</div>
                         )}
                       </div>
                     )}
@@ -1463,16 +1599,16 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
 
             {claims.some((c) => c.doc_title) && (
               <div className="space-y-2">
-                <div className="font-semibold uppercase text-slate-400">Linked Evidence Citations</div>
+                <div className="font-mono font-semibold uppercase text-muted-foreground">Linked Evidence Citations</div>
                 {claims
                   .filter((c) => c.doc_title)
                   .map((c, idx) => (
-                    <div key={c.id || idx} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-1">
+                    <div key={c.id || idx} className="bg-accent border border-border rounded p-2.5 space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-blue-300">{c.doc_title}</span>
+                        <span className="font-medium text-primary">{c.doc_title}</span>
                         <StatusChip status={c.status} />
                       </div>
-                      <div className="text-slate-400">
+                      <div className="text-muted-foreground font-mono">
                         {c.page_or_section}
                         {c.evidence_date ? ` · Date: ${c.evidence_date}` : ''}
                         {c.expiry_date ? ` · Expiry: ${c.expiry_date}` : ''}
@@ -1484,16 +1620,16 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
 
             {(detailData?.evidence_history || []).length > 0 && (
               <div className="space-y-2">
-                <div className="font-semibold uppercase text-slate-400">Source Document Events</div>
+                <div className="font-mono font-semibold uppercase text-muted-foreground">Source Document Events</div>
                 {detailData.evidence_history.map((eh, idx) => (
-                  <div key={idx} className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 space-y-0.5">
+                  <div key={idx} className="bg-accent border border-border rounded p-2.5 space-y-0.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-slate-200">{formatLabel(eh.action)}</span>
-                      <span className="text-slate-400">
+                      <span className="font-mono font-medium text-foreground">{formatLabel(eh.action)}</span>
+                      <span className="text-muted-foreground font-mono">
                         {eh.created_at ? new Date(eh.created_at).toLocaleString() : '—'}
                       </span>
                     </div>
-                    <div className="text-slate-400">
+                    <div className="text-muted-foreground font-mono">
                       {eh.actor} ({formatLabel(eh.actor_role)})
                       {eh.payload?.filename ? ` · ${eh.payload.filename}` : ''}
                       {eh.payload?.version_number ? ` · v${eh.payload.version_number}` : ''}
@@ -1506,7 +1642,6 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         )}
       </Drawer>
 
-      {/* Reject Reason Dialog */}
       <ConfirmDialog
         open={rejectModalOpen}
         title={`Reject Q${activeAns?.question_index || ''}`}
@@ -1517,19 +1652,18 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         onConfirm={handleRejectSubmit}
         body={
           <div className="space-y-2">
-            <p className="text-xs text-slate-400">Provide a brief rejection reason for the audit trail.</p>
+            <p className="text-xs text-muted-foreground">Provide a brief rejection reason for the audit trail.</p>
             <textarea
               rows={3}
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
               placeholder="e.g., Evidence is expired or contradicts SLA."
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm text-white"
+              className="w-full bg-muted border border-border rounded p-2.5 text-sm text-foreground"
             />
           </div>
         }
       />
 
-      {/* Request Evidence Dialog */}
       <ConfirmDialog
         open={evidenceModalOpen}
         title="Create Evidence Request Task"
@@ -1540,20 +1674,19 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         onConfirm={handleRequestEvidence}
         body={
           <div className="space-y-2">
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-muted-foreground">
               Describe the missing policy, certificate, or report needed from the Admin team.
             </p>
             <textarea
               rows={3}
               value={evidenceDesc}
               onChange={(e) => setEvidenceDesc(e.target.value)}
-              className="w-full bg-slate-950 border border-slate-700 rounded-lg p-2.5 text-sm text-white"
+              className="w-full bg-muted border border-border rounded p-2.5 text-sm text-foreground"
             />
           </div>
         }
       />
 
-      {/* Keyboard Shortcuts Help */}
       <ConfirmDialog
         open={helpOpen}
         title="Reviewer Keyboard Shortcuts"
@@ -1561,16 +1694,16 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
         onCancel={() => setHelpOpen(false)}
         onConfirm={() => setHelpOpen(false)}
         body={
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">J</kbd> Next question</div>
-            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">K</kbd> Previous question</div>
-            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">A</kbd> Approve (when unblocked)</div>
-            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">R</kbd> Reject with reason</div>
-            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">E</kbd> Focus edit box</div>
-            <div><kbd className="px-1.5 py-0.5 bg-slate-800 rounded">?</kbd> Toggle shortcuts</div>
+          <div className="grid grid-cols-2 gap-2.5 text-xs font-mono">
+            <div><Kbd>J</Kbd> Next question</div>
+            <div><Kbd>K</Kbd> Previous question</div>
+            <div><Kbd>A</Kbd> Approve (unblocked)</div>
+            <div><Kbd>R</Kbd> Reject with reason</div>
+            <div><Kbd>E</Kbd> Focus edit box</div>
+            <div><Kbd>?</Kbd> Toggle shortcuts</div>
           </div>
         }
       />
-    </div>
+    </PageFrame>
   );
 }

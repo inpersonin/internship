@@ -77,7 +77,7 @@ cd frontend && npm install && npm run dev
 ### Tests, End-to-End Smoke Check & Clean Submission ZIP
 
 ```bash
-# Run all 36 unit & workflow tests (offline deterministic mock mode)
+# Run all 40 unit & workflow tests (offline deterministic mock mode)
 cd backend && pytest tests -v
 
 # Run end-to-end API smoke check (login, RBAC 403, async KB & Q run, edit, approve, .xlsx export)
@@ -146,6 +146,19 @@ Re-verified against official platform documentation (`2026-12-15`):
 - `GET /api/summary`: `277.2 ms` avg (`180 B`) | `GET /api/dashboard`: `196.1 ms` avg (`907 B`)
 - `GET /api/questionnaires/{id}/answers?limit=50`: `289.5 ms` avg (`22.4 KB`) | `GET /api/answers/{id}`: `368.0 ms` avg (`8.5 KB`)
 - `reset_demo_org()` batched seed/reset (9 KB docs + 60 Qs): `6.70 s`
+
+---
+
+## UI Architecture, Custom SVG Charts & Screenshots
+
+The frontend uses React 19, Vite, and Tailwind v4 (`oklch` dark charcoal design tokens, self-hosted `Chakra Petch`, `Roboto Mono`, and `Inter` `.woff2` fonts in `frontend/public/fonts/` with OFL/Apache licenses), with **zero added runtime dependencies**:
+- **12-Column Shell & Telemetry Rail**: Responsive sidebar navigation, sticky `PageFrame` headers, and a live Telemetry & Attention rail (`xl` desktop rail + mobile/tablet sheet).
+- **10 Hand-Written SVG Chart Components** (`frontend/src/components/charts/`): `Sparkline`, `RingProgress`/Donut, `SegmentedBar`, `GaugeBar`, `AreaChart` (Week/Month tabs), `BarChart` (horizontal/vertical/grouped), `MeterGroup` (sub-scores breakdown), `TimelineChart`, `HeatmapGrid`, and 3-column bezier `FlowMap` — each with hover/keyboard tooltips, empty states, and `"View as table"` toggles.
+- **Bundle Footprint (`vite build`)**: Code-split with `React.lazy` down to `306.38 kB` (`92.66 kB` gzip) initial entry JS vs. `370.92 kB` (`104.11 kB` gzip) before revamp.
+- **UI Design Note**: Visual language (warm charcoal surfaces, bullet card headers, ring borders, and right rail layout) was inspired by a dark dashboard template and built cleanly from scratch in plain JSX with original SVG marks/icons and zero reused assets or extra packages.
+
+![ProofGuard AI Overview](docs/ui-revamp/after/02_admin_overview_1280.png)
+![ProofGuard AI Review Queue](docs/ui-revamp/after/03_admin_review_1280.png)
 
 ---
 

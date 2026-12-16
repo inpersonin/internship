@@ -25,11 +25,13 @@ Every runtime dependency is documented honestly with its purpose, origin, and si
 
 ## Frontend (Plain JavaScript — No TypeScript, No Router/State/Chart Libraries)
 
+> **UI Revamp Note**: **No new dependencies were added.** All charts (`src/components/charts/`), icons (`src/components/ui/icons.jsx`), count-up hooks, tabs, tooltips, drawers, and focus-trapped dialogs are hand-written in plain JavaScript + CSS + inline SVG. Open-license fonts (`Chakra Petch` OFL-1.1, `Roboto Mono` Apache-2.0, `Inter` OFL-1.1) are self-hosted in `frontend/public/fonts/` alongside their license files.
+
 | Package | Why It Is Needed | Simplest Alternative | Status / Reason |
 |---|---|---|---|
-| `react` (19) & `react-dom` (19) | Component UI with hand-written hash router (`useHashRoute`) and SWR hook (`useResource`) | Vanilla DOM JS | Core stack |
-| `vite` | Fast dev server and static bundle build for GitHub Pages | Parcel / webpack | Core stack |
-| `tailwindcss` (v4) & `@tailwindcss/vite` | CSS utility styling and design tokens (no external UI/chart/animation libs) | Plain CSS | Core stack |
+| `react` (19) & `react-dom` (19) | Component UI with `React.lazy`, hand-written hash router (`useHashRoute`), and SWR hook (`useResource`) | Vanilla DOM JS | Core stack |
+| `vite` | Fast dev server, code-split chunks, and static bundle build | Parcel / webpack | Core stack |
+| `tailwindcss` (v4) & `@tailwindcss/vite` | CSS utility styling and oklch `@theme` design tokens | Plain CSS | Core stack |
 
 ## Optional / Dev-Only
 

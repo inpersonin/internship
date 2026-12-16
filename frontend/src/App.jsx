@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api/client.js';
 import { useAuth } from './hooks/useAuth.js';
 import { useHashRoute } from './hooks/useHashRoute.js';
@@ -11,14 +11,16 @@ import {
 import { ConfirmDialog, Skeleton, ToastContainer, WakingBanner, useToast } from './components/ui.jsx';
 import Layout from './components/Layout.jsx';
 import LoginPage from './pages/LoginPage.jsx';
-import DashboardPage from './pages/DashboardPage.jsx';
-import ReviewerPage from './pages/ReviewerPage.jsx';
-import { KnowledgePage } from './pages/KnowledgePage.jsx';
-import { QuestionnairesPage } from './pages/QuestionnairesPage.jsx';
-import { RiskCenterPage } from './pages/RiskCenterPage.jsx';
-import { ImpactPage } from './pages/ImpactPage.jsx';
-import { TasksPage } from './pages/TasksPage.jsx';
-import { UsersPage } from './pages/UsersPage.jsx';
+
+// Lazy-load page modules so initial Login/boot payload remains compact
+const DashboardPage = lazy(() => import('./pages/DashboardPage.jsx'));
+const ReviewerPage = lazy(() => import('./pages/ReviewerPage.jsx'));
+const KnowledgePage = lazy(() => import('./pages/KnowledgePage.jsx'));
+const QuestionnairesPage = lazy(() => import('./pages/QuestionnairesPage.jsx'));
+const RiskCenterPage = lazy(() => import('./pages/RiskCenterPage.jsx'));
+const ImpactPage = lazy(() => import('./pages/ImpactPage.jsx'));
+const TasksPage = lazy(() => import('./pages/TasksPage.jsx'));
+const UsersPage = lazy(() => import('./pages/UsersPage.jsx'));
 
 const ADMIN_ONLY_PAGES = new Set(['knowledge', 'questionnaires', 'impact', 'tasks', 'users']);
 
@@ -136,9 +138,9 @@ export default function App() {
 
   if (checking && !user) {
     return (
-      <div className="min-h-screen bg-bg-canvas text-slate-100 p-6 max-w-2xl mx-auto">
+      <div className="min-h-screen bg-muted text-foreground p-6 max-w-2xl mx-auto">
         <WakingBanner onHealthReady={handleHealthReady} />
-        <Skeleton rows={4} />
+        <Skeleton rows={4} variant="grid" />
       </div>
     );
   }
@@ -155,7 +157,9 @@ export default function App() {
 
   const isAdmin = user.role === 'admin';
   const activePage =
-    !isAdmin && ADMIN_ONLY_PAGES.has(route.page) ? 'review' : route.page || 'dashboard';
+    !isAdmin && ADMIN_ONLY_PAGES.has(route.page)
+      ? 'review'
+      : route.page || (isAdmin ? 'dashboard' : 'review');
 
   function renderPage() {
     switch (activePage) {
@@ -199,7 +203,9 @@ export default function App() {
         health={health}
         onLogout={logout}
       >
-        {renderPage()}
+        <Suspense fallback={<Skeleton rows={6} variant="grid" />}>
+          {renderPage()}
+        </Suspense>
       </Layout>
       <ConfirmDialog
         open={Boolean(pendingNavPath)}
