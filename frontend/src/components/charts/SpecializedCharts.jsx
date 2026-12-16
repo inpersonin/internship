@@ -85,10 +85,11 @@ export const MeterGroup = React.memo(function MeterGroup({
   return (
     <ChartContainer loading={loading} isEmpty={!entries.length} emptyTitle={emptyTitle}>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        {entries.map((m) => {
+        {entries.map((m, idx) => {
           const color = resolveToneColor(m.tone);
+          const spanLastOdd = entries.length % 2 === 1 && idx === entries.length - 1 ? 'sm:col-span-2' : '';
           return (
-            <div key={m.key} className="bg-accent rounded p-2.5 border border-border space-y-1.5">
+            <div key={m.key} className={`bg-accent rounded p-2.5 border border-border space-y-1.5 ${spanLastOdd}`}>
               <div className="flex items-center justify-between gap-2 text-xs font-mono">
                 <span className="text-foreground/90 truncate">{m.label}</span>
                 <span className="font-semibold text-foreground shrink-0 tabular-nums">
@@ -235,6 +236,8 @@ export const FlowMap = React.memo(function FlowMap({
   loading = false,
   emptyTitle = 'No dependency links matched',
 }) {
+  const [hoverAnsId, setHoverAnsId] = useState('');
+
   const { docs, claims, ansList, extraDocs, extraClaims, extraAns } = useMemo(() => {
     const docNames = [];
     const seenDoc = new Set();
@@ -246,6 +249,17 @@ export const FlowMap = React.memo(function FlowMap({
       }
     });
 
+    const ansNodes = answers.slice(0, maxNodes).map((a) => ({
+      id: a.answer_id,
+      label: `Q${a.question_index}: ${String(a.question_text || '').slice(0, 42)}`,
+      risk: a.projected_risk || 'HIGH',
+      docTitles: new Set(
+        (a.dependent_claims || [])
+          .map((c) => c.doc_title)
+          .filter(Boolean)
+      ),
+    }));
+
     const claimNodes = [];
     answers.forEach((a) => {
       (a.dependent_claims || []).forEach((cl, idx) => {
@@ -253,88 +267,186 @@ export const FlowMap = React.memo(function FlowMap({
           id: cl.id || `${a.answer_id}-${idx}`,
           label: String(cl.claim_text || '').slice(0, 48),
           ansId: a.answer_id,
+          docTitle: cl.doc_title || '',
         });
       });
     });
-
-    const ansNodes = answers.map((a) => ({
-      id: a.answer_id,
-      label: `Q${a.question_index}: ${String(a.question_text || '').slice(0, 42)}`,
-      risk: a.projected_risk || 'HIGH',
-    }));
 
     return {
       docs: docNames.slice(0, maxNodes),
       extraDocs: Math.max(0, docNames.length - maxNodes),
       claims: claimNodes.slice(0, maxNodes),
       extraClaims: Math.max(0, claimNodes.length - maxNodes),
-      ansList: ansNodes.slice(0, maxNodes),
-      extraAns: Math.max(0, ansNodes.length - maxNodes),
+      ansList: ansNodes,
+      extraAns: Math.max(0, answers.length - maxNodes),
     };
   }, [evidence, answers, maxNodes]);
 
   const rowsCount = Math.max(docs.length, claims.length, ansList.length, 1);
-  const svgHeight = rowsCount * 54 + 20;
+  const headerOffset = 28;
+  const cardH = 56;
+  const gapH = 8;
+  const pitch = cardH + gapH;
+  const svgHeight = headerOffset + rowsCount * pitch;
+  const yCenter = (i) => headerOffset + cardH / 2 + i * pitch;
 
   return (
     <ChartContainer loading={loading} isEmpty={!docs.length && !ansList.length} emptyTitle={emptyTitle}>
-      <div className="space-y-2">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+      <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_52px_minmax(0,1fr)_52px_minmax(0,1fr)] gap-y-3 md:gap-y-0 items-start text-xs">
+        {/* Column 1: Source Evidence */}
+        <div>
+          <div className="h-5 mb-2 font-mono uppercase text-[11px] text-muted-foreground truncate">
+            1. Source Evidence
+          </div>
           <div className="space-y-2">
-            <div className="font-mono uppercase text-[11px] text-muted-foreground">1. Source Evidence</div>
             {docs.map((d) => (
-              <div key={d.id} className="bg-accent border border-primary/40 rounded p-2">
+              <div
+                key={d.id}
+                className="h-[56px] flex flex-col justify-center bg-accent border border-primary/45 rounded px-3 relative"
+              >
                 <div className="font-medium text-foreground truncate">{d.label}</div>
                 {d.sub && <div className="text-[11px] font-mono text-muted-foreground truncate">{d.sub}</div>}
               </div>
             ))}
-            {extraDocs > 0 && <div className="text-[11px] font-mono text-muted-foreground">+{extraDocs} more sources</div>}
           </div>
-
-          <div className="space-y-2 relative">
-            <div className="font-mono uppercase text-[11px] text-muted-foreground">2. Linked Claims</div>
-            {claims.map((c) => (
-              <div key={c.id} className="bg-accent border border-warning/40 rounded p-2">
-                <div className="text-foreground/90 truncate">"{c.label}"</div>
-              </div>
-            ))}
-            {extraClaims > 0 && <div className="text-[11px] font-mono text-muted-foreground">+{extraClaims} more claims</div>}
-          </div>
-
-          <div className="space-y-2">
-            <div className="font-mono uppercase text-[11px] text-muted-foreground">3. Impacted Answers</div>
-            {ansList.map((a) => (
-              <div key={a.id} className="bg-accent border border-destructive/50 rounded p-2">
-                <div className="font-medium text-foreground truncate">{a.label}</div>
-                <div className="text-[11px] font-mono text-destructive">{formatLabel(a.risk)}</div>
-              </div>
-            ))}
-            {extraAns > 0 && <div className="text-[11px] font-mono text-muted-foreground">+{extraAns} more answers</div>}
-          </div>
+          {extraDocs > 0 && (
+            <div className="text-[11px] font-mono text-muted-foreground mt-2">+{extraDocs} more sources</div>
+          )}
         </div>
 
+        {/* SVG Flow 1 -> 2 */}
         <svg
-          role="img"
-          aria-label="Evidence to claims to impacted answers bezier lineage"
-          viewBox={`0 0 600 ${Math.min(110, svgHeight)}`}
-          className="hidden md:block w-full h-12 opacity-75"
+          aria-hidden="true"
+          viewBox={`0 0 52 ${svgHeight}`}
+          style={{ height: svgHeight }}
+          className="hidden md:block w-[52px] shrink-0 overflow-visible"
         >
-          {Array.from({ length: Math.min(5, rowsCount) }).map((_, i) => {
-            const x1 = 90;
-            const x2 = 300;
-            const x3 = 510;
-            const y = 14 + i * 18;
+          <defs>
+            <linearGradient id="pg-flow-ev-cl" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="var(--color-primary)" />
+              <stop offset="100%" stopColor="var(--color-warning)" />
+            </linearGradient>
+          </defs>
+          {claims.map((c, ci) => {
+            const srcIdx = Math.max(
+              0,
+              docs.findIndex((d) => d.label === c.docTitle)
+            );
+            const fallbackSrc = ci % Math.max(1, docs.length);
+            const di = c.docTitle ? srcIdx : fallbackSrc;
+            if (docs.length === 0) return null;
+            const y1 = yCenter(di);
+            const y2 = yCenter(ci);
+            const active = hoverAnsId && hoverAnsId === c.ansId;
             return (
-              <g key={i}>
-                <path d={`M ${x1} ${y} C 180 ${y}, 210 46, ${x2} 46`} fill="none" stroke="var(--color-primary)" strokeWidth="1.5" strokeOpacity="0.65" />
-                <path d={`M ${x2} 46 C 390 46, 420 ${y}, ${x3} ${y}`} fill="none" stroke="var(--color-destructive)" strokeWidth="1.5" strokeOpacity="0.65" />
-                <circle cx={x1} cy={y} r="3" fill="var(--color-primary)" />
-                <circle cx={x2} cy="46" r="3.5" fill="var(--color-warning)" />
-                <circle cx={x3} cy={y} r="3" fill="var(--color-destructive)" />
+              <g key={`l1-${c.id}`}>
+                <path
+                  d={`M 0 ${y1} C 26 ${y1}, 26 ${y2}, 52 ${y2}`}
+                  fill="none"
+                  stroke="url(#pg-flow-ev-cl)"
+                  strokeWidth={active ? 2.4 : 1.5}
+                  strokeOpacity={hoverAnsId ? (active ? 0.95 : 0.25) : 0.65}
+                />
+                <circle cx="2" cy={y1} r="2.8" fill="var(--color-primary)" />
+                <circle cx="50" cy={y2} r="2.8" fill="var(--color-warning)" />
               </g>
             );
           })}
         </svg>
+
+        {/* Column 2: Linked Claims */}
+        <div>
+          <div className="h-5 mb-2 font-mono uppercase text-[11px] text-muted-foreground truncate">
+            2. Linked Claims
+          </div>
+          <div className="space-y-2">
+            {claims.map((c) => {
+              const active = hoverAnsId === c.ansId;
+              return (
+                <div
+                  key={c.id}
+                  onMouseEnter={() => setHoverAnsId(c.ansId)}
+                  onMouseLeave={() => setHoverAnsId('')}
+                  className={`h-[56px] flex flex-col justify-center bg-accent border rounded px-3 transition-colors ${
+                    active ? 'border-warning bg-warning/10' : 'border-warning/40'
+                  }`}
+                >
+                  <div className="text-foreground/90 truncate">"{c.label}"</div>
+                  {c.docTitle && (
+                    <div className="text-[10px] font-mono text-muted-foreground truncate mt-0.5">{c.docTitle}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {extraClaims > 0 && (
+            <div className="text-[11px] font-mono text-muted-foreground mt-2">+{extraClaims} more claims</div>
+          )}
+        </div>
+
+        {/* SVG Flow 2 -> 3 */}
+        <svg
+          aria-hidden="true"
+          viewBox={`0 0 52 ${svgHeight}`}
+          style={{ height: svgHeight }}
+          className="hidden md:block w-[52px] shrink-0 overflow-visible"
+        >
+          <defs>
+            <linearGradient id="pg-flow-cl-ans" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stopColor="var(--color-warning)" />
+              <stop offset="100%" stopColor="var(--color-destructive)" />
+            </linearGradient>
+          </defs>
+          {claims.map((c, ci) => {
+            if (ansList.length === 0) return null;
+            const matchedAnsIdx = ansList.findIndex((a) => a.id === c.ansId);
+            const ai = matchedAnsIdx >= 0 ? matchedAnsIdx : ci % ansList.length;
+            const y1 = yCenter(ci);
+            const y2 = yCenter(ai);
+            const active = hoverAnsId && hoverAnsId === c.ansId;
+            return (
+              <g key={`l2-${c.id}`}>
+                <path
+                  d={`M 0 ${y1} C 26 ${y1}, 26 ${y2}, 52 ${y2}`}
+                  fill="none"
+                  stroke="url(#pg-flow-cl-ans)"
+                  strokeWidth={active ? 2.4 : 1.5}
+                  strokeOpacity={hoverAnsId ? (active ? 0.95 : 0.25) : 0.65}
+                />
+                <circle cx="2" cy={y1} r="2.8" fill="var(--color-warning)" />
+                <circle cx="50" cy={y2} r="2.8" fill="var(--color-destructive)" />
+              </g>
+            );
+          })}
+        </svg>
+
+        {/* Column 3: Impacted Answers */}
+        <div>
+          <div className="h-5 mb-2 font-mono uppercase text-[11px] text-muted-foreground truncate">
+            3. Impacted Answers
+          </div>
+          <div className="space-y-2">
+            {ansList.map((a) => {
+              const active = hoverAnsId === a.id;
+              return (
+                <div
+                  key={a.id}
+                  onMouseEnter={() => setHoverAnsId(a.id)}
+                  onMouseLeave={() => setHoverAnsId('')}
+                  className={`h-[56px] flex flex-col justify-center bg-accent border rounded px-3 transition-colors ${
+                    active ? 'border-destructive bg-destructive/15' : 'border-destructive/50'
+                  }`}
+                >
+                  <div className="font-medium text-foreground truncate">{a.label}</div>
+                  <div className="text-[11px] font-mono text-destructive">{formatLabel(a.risk)}</div>
+                </div>
+              );
+            })}
+          </div>
+          {extraAns > 0 && (
+            <div className="text-[11px] font-mono text-muted-foreground mt-2">+{extraAns} more answers</div>
+          )}
+        </div>
       </div>
     </ChartContainer>
   );

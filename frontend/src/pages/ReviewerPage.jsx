@@ -954,9 +954,9 @@ export default function ReviewerPage({ user, route, navigate, pushToast }) {
       {listError && <ErrorPanel message={listError} onRetry={refreshList} />}
 
       {/* Two-pane layout on desktop; two-screen navigation on mobile */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Queue */}
-        <div className={`lg:col-span-5 space-y-2.5 ${showMobileDetail ? 'hidden lg:block' : 'block'}`}>
+        <div className={`lg:col-span-5 space-y-2.5 lg:sticky lg:top-24 lg:self-start ${showMobileDetail ? 'hidden lg:block' : 'block'}`}>
           {((!effectiveQId && (qLoading || !qList)) || (listLoading && !listData)) ? (
             <Skeleton rows={6} />
           ) : items.length === 0 ? (

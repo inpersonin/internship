@@ -58,7 +58,7 @@ export function TasksPage({ user, pushToast }) {
     return [...tasks]
       .filter((t) => t.status !== 'RESOLVED')
       .sort((a, b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')))
-      .slice(0, 6)
+      .slice(0, 3)
       .map((t) => {
         const overdue = t.due_date ? new Date(t.due_date).getTime() < now : false;
         return {
@@ -150,29 +150,30 @@ export function TasksPage({ user, pushToast }) {
     </div>
   );
 
-  const topBand = tasks.length > 0 ? (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-      <DashboardCard title="Priority Distribution">
-        <RingProgress
-          size={112}
-          strokeWidth={12}
-          showLegend
-          centerLabel={`${tasks.length}`}
-          centerSub="Tasks"
-          segments={prioritySegments}
-          ariaLabel="Task priority breakdown donut chart"
-        />
-      </DashboardCard>
-      <DashboardCard title="Due-Date Horizon">
-        <TimelineChart
-          items={dueTimeline}
-          emptyTitle="No open tasks with deadlines"
-          emptyDescription="Assign due dates inside Manage Task to track upcoming or overdue evidence requests."
-        />
-      </DashboardCard>
-    </div>
-  ) : (
-    <>
+  const topBand = (
+    <div className="space-y-4">
+      {tasks.length > 0 && (
+        <>
+          <DashboardCard title="Priority Distribution">
+            <RingProgress
+              size={104}
+              strokeWidth={12}
+              showLegend
+              centerLabel={`${tasks.length}`}
+              centerSub="Tasks"
+              segments={prioritySegments}
+              ariaLabel="Task priority breakdown donut chart"
+            />
+          </DashboardCard>
+          <DashboardCard title="Due-Date Horizon">
+            <TimelineChart
+              items={dueTimeline}
+              emptyTitle="No open tasks with deadlines"
+              emptyDescription="Assign due dates inside Manage Task to track upcoming or overdue evidence requests."
+            />
+          </DashboardCard>
+        </>
+      )}
       {filterPills}
       {tasksRes.error && <ErrorPanel message={tasksRes.error} onRetry={tasksRes.refresh} />}
       {tasksRes.loading && !tasks.length && <Skeleton rows={5} />}
@@ -182,7 +183,7 @@ export function TasksPage({ user, pushToast }) {
           description="Evidence requests created by reviewers or during verification appear here."
         />
       )}
-    </>
+    </div>
   );
 
   return (
@@ -192,8 +193,6 @@ export function TasksPage({ user, pushToast }) {
       icon={CheckSquareIcon}
       topBand={topBand}
     >
-      {/* Full-Width Filter Pills & Task List Below Top Band */}
-      {tasks.length > 0 && filterPills}
 
       {/* Mobile & Tablet cards */}
       <div className="space-y-3 lg:hidden">
