@@ -1,15 +1,72 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { apiRequest } from '../api/client.js';
 import { clearResourceCache, useResource } from '../hooks/useResource.js';
-import { Button, ConfirmDialog, ErrorPanel, Skeleton, StatusChip } from '../components/ui.jsx';
-import { toHashHref } from '../hooks/useHashRoute.js';
+import evalFallback from '../data/evalBaseline.json';
+import { PageFrame } from '../components/Layout.jsx';
+import {
+  ActivityIcon,
+  Badge,
+  Button,
+  CheckSquareIcon,
+  ConfirmDialog,
+  DashboardCard,
+  ErrorPanel,
+  GitBranchIcon,
+  HomeIcon,
+  RefreshIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
+  Skeleton,
+  StatCard,
+  StatusChip,
+  formatLabel,
+} from '../components/ui.jsx';
+import {
+  AreaChart,
+  BarChart,
+  HeatmapGrid,
+  RingProgress,
+  SegmentedBar,
+  TimelineChart,
+} from '../components/charts/index.js';
+
+function parseRatio(str) {
+  if (typeof str === 'number') return str;
+  const m = String(str || '').match(/^(\d+)\s*\/\s*(\d+)/);
+  if (!m) return 0;
+  const num = Number(m[1]);
+  const den = Math.max(1, Number(m[2]));
+  return Math.round((num / den) * 100);
+}
 
 export default function DashboardPage({ user, navigate, pushToast }) {
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const { data, loading, error, refresh } = useResource(
+  const [activityPeriod, setActivityPeriod] = useState('week');
+
+  const isAdmin = user?.role === 'admin';
+
+  const { data, loading, validating, error, refresh } = useResource(
     `dashboard:${user?.org_id}`,
     (signal) => apiRequest('/api/dashboard', { signal })
+  );
+
+  // Additive overview analytics endpoint — feature-detected safely (handles 404 before backend redeploy)
+  const analyticsRes = useResource(
+    `analytics:overview:${user?.org_id}`,
+    (signal) => apiRequest('/api/analytics/overview', { signal })
+  );
+
+  // Fallback document freshness query if analytics endpoint returns 404
+  const docsFallbackRes = useResource(
+    'documents',
+    (signal) => apiRequest('/api/documents', { signal }),
+    { enabled: Boolean(isAdmin && analyticsRes.error) }
+  );
+
+  const qFallbackRes = useResource(
+    `questionnaires:${user?.org_id}`,
+    (signal) => apiRequest('/api/questionnaires', { signal })
   );
 
   async function handleResetDemo() {
@@ -18,7 +75,7 @@ export default function DashboardPage({ user, navigate, pushToast }) {
       const res = await apiRequest('/api/demo/reset', { method: 'POST' });
       clearResourceCache();
       setResetConfirmOpen(false);
-      await refresh();
+      await Promise.all([refresh(), analyticsRes.refresh(), qFallbackRes.refresh()]);
       if (pushToast) {
         pushToast(
           `Demo reset complete (${res.documents_loaded} KB docs, ${res.questions_loaded} questions restored).`,
@@ -32,19 +89,151 @@ export default function DashboardPage({ user, navigate, pushToast }) {
     }
   }
 
-  if (loading && !data) return <Skeleton rows={5} />;
-  if (error && !data) return <ErrorPanel message={error} onRetry={refresh} />;
+  if (loading && !data) {
+    return (
+      <PageFrame title="Overview" description="Loading workspace metrics..." icon={HomeIcon}>
+        <Skeleton rows={6} variant="grid" />
+      </PageFrame>
+    );
+  }
+  if (error && !data) {
+    return (
+      <PageFrame title="Overview" description="Failed to load metrics" icon={HomeIcon}>
+        <ErrorPanel message={error} onRetry={refresh} />
+      </PageFrame>
+    );
+  }
 
   const metrics = data?.metrics || {};
   const riskDist = metrics.risk_distribution || { LOW: 0, MEDIUM: 0, HIGH: 0, CRITICAL: 0 };
-  const riskTotal = Math.max(1, riskDist.LOW + riskDist.MEDIUM + riskDist.HIGH + riskDist.CRITICAL);
-  const isAdmin = user?.role === 'admin';
+  const analytics = analyticsRes.data;
+  const analyticsUnavailable = Boolean(!analytics && analyticsRes.error);
+
+  const totalQ = metrics.total_questions ?? 0;
+  const approvedQ = metrics.approved_questions ?? 0;
+
+  // Answer pipeline counts (from analytics or fallback questionnaires aggregate)
+  const pipelineSegments = useMemo(() => {
+    const aMap = analytics?.answer_statuses;
+    if (aMap) {
+      return [
+        { label: 'Approved', value: aMap.APPROVED || 0, tone: 'success' },
+        { label: 'Needs Review', value: aMap.NEEDS_REVIEW || 0, tone: 'warning' },
+        { label: 'Drafted', value: aMap.DRAFTED || 0, tone: 'primary' },
+        { label: 'Insufficient', value: aMap.INSUFFICIENT_EVIDENCE || 0, tone: 'destructive' },
+        { label: 'Rejected', value: aMap.REJECTED || 0, tone: 'critical' },
+      ];
+    }
+    const qs = Array.isArray(qFallbackRes.data) ? qFallbackRes.data : [];
+    const sum = (k) => qs.reduce((acc, q) => acc + Number(q[k] || 0), 0);
+    return [
+      { label: 'Approved', value: sum('approved_count') || approvedQ, tone: 'success' },
+      { label: 'Needs Review', value: sum('needs_review_count') || (metrics.needs_review ?? 0), tone: 'warning' },
+      { label: 'Drafted', value: sum('drafted_count'), tone: 'primary' },
+      { label: 'Insufficient', value: sum('insufficient_count') || (metrics.insufficient_evidence ?? 0), tone: 'destructive' },
+      { label: 'Rejected', value: sum('rejected_count'), tone: 'critical' },
+    ];
+  }, [analytics, qFallbackRes.data, approvedQ, metrics.needs_review, metrics.insufficient_evidence]);
+
+  const claimSegments = useMemo(() => {
+    const cm = analytics?.claim_statuses;
+    if (!cm) return [];
+    return [
+      { label: 'Verified', value: cm.VERIFIED || 0, tone: 'success' },
+      { label: 'Partial', value: cm.PARTIALLY_SUPPORTED || 0, tone: 'warning' },
+      { label: 'Human Attested', value: cm.HUMAN_ATTESTED || 0, tone: 'attested' },
+      { label: 'Unsupported', value: cm.UNSUPPORTED || 0, tone: 'destructive' },
+      { label: 'Expired', value: cm.EXPIRED || 0, tone: 'destructive' },
+      { label: 'Contradicted', value: cm.CONTRADICTED || 0, tone: 'critical' },
+      { label: 'Scope Mismatch', value: cm.SCOPE_MISMATCH || 0, tone: 'destructive' },
+    ];
+  }, [analytics]);
+
+  const dailySeries = useMemo(() => {
+    const rows = analytics?.approvals_daily || [];
+    const sliced = activityPeriod === 'week' ? rows.slice(-7) : rows.slice(-30);
+    return sliced.map((r) => ({
+      label: String(r.day || '').slice(5),
+      approvals: Number(r.approvals || 0),
+      rejections: Number(r.rejections || 0),
+    }));
+  }, [analytics, activityPeriod]);
+
+  const freshnessItems = useMemo(() => {
+    const docs = analytics?.document_freshness || (Array.isArray(docsFallbackRes.data) ? docsFallbackRes.data : []);
+    const now = new Date();
+    return docs.slice(0, 8).map((d) => {
+      const exp = d.expiry_date ? new Date(d.expiry_date) : null;
+      const daysLeft = exp ? Math.ceil((exp.getTime() - now.getTime()) / 86400000) : null;
+      const tone =
+        daysLeft === null
+          ? 'neutral'
+          : daysLeft < 0
+          ? 'destructive'
+          : daysLeft <= 45
+          ? 'warning'
+          : 'success';
+      const statusLabel =
+        daysLeft === null
+          ? 'No expiry'
+          : daysLeft < 0
+          ? `Expired ${Math.abs(daysLeft)}d ago`
+          : `${daysLeft}d remaining`;
+      return {
+        id: d.id,
+        title: d.title,
+        subtitle: `${formatLabel(d.category)}${d.scope_tag ? ` · ${d.scope_tag}` : ''}`,
+        dateLabel: d.expiry_date || 'Undated',
+        statusLabel,
+        tone,
+      };
+    });
+  }, [analytics, docsFallbackRes.data]);
+
+  const commitmentsChartData = useMemo(
+    () =>
+      (analytics?.commitments_by_type || []).map((c) => ({
+        label: formatLabel(c.commitment_type),
+        value: Number(c.count || 0),
+        tone: 'warning',
+      })),
+    [analytics]
+  );
+
+  const evalSource = analytics?.evaluation || evalFallback;
+  const evalComparisonData = useMemo(() => {
+    if (!evalSource?.baseline_plain_rag || !evalSource?.proofguard_full_pipeline) return [];
+    const base = evalSource.baseline_plain_rag;
+    const pg = evalSource.proofguard_full_pipeline;
+    return [
+      {
+        label: 'Unanswerables Flagged',
+        baseline: parseRatio(base.unanswerables_flagged),
+        proofguard: parseRatio(pg.unanswerables_flagged),
+      },
+      {
+        label: 'Expired Evidence Caught',
+        baseline: parseRatio(base.expired_evidence_caught),
+        proofguard: parseRatio(pg.expired_evidence_caught),
+      },
+      {
+        label: 'Risky Claims Caught',
+        baseline: parseRatio(base.risky_claims_caught),
+        proofguard: parseRatio(pg.risky_claims_caught),
+      },
+      {
+        label: 'Commitments Blocked',
+        baseline: parseRatio(base.commitment_probes_blocked),
+        proofguard: parseRatio(pg.commitment_probes_blocked),
+      },
+    ];
+  }, [evalSource]);
 
   const attentionItems = [
     {
       label: 'Answers Needing Review',
       count: metrics.needs_review || 0,
-      tone: 'HIGH',
+      tone: 'NEEDS_REVIEW',
       hint: 'Verify or edit drafts flagged by claim verifier, firewall, or auditor.',
       to: '/review?filter=needs_review',
     },
@@ -97,19 +286,23 @@ export default function DashboardPage({ user, navigate, pushToast }) {
   ];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-2xl font-bold text-white">
-            {isAdmin ? 'Admin Command Center' : 'Reviewer Overview'}
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Live verification health for workspace <span className="text-slate-200">{user?.org_id}</span>.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="sm" onClick={refresh}>
-            Refresh
+    <PageFrame
+      title={isAdmin ? 'Overview' : 'Reviewer Overview'}
+      description={`Workspace ${user?.org_id} · ${totalQ} questionnaire items · ${metrics.kb_documents ?? 0} KB docs`}
+      icon={HomeIcon}
+      actions={
+        <>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={validating}
+            onClick={() => {
+              refresh();
+              analyticsRes.refresh();
+            }}
+          >
+            <RefreshIcon className="size-3.5" />
+            <span>Refresh</span>
           </Button>
           {isAdmin && user?.org_id === 'demo' && (
             <Button variant="warning" size="sm" onClick={() => setResetConfirmOpen(true)}>
@@ -120,19 +313,222 @@ export default function DashboardPage({ user, navigate, pushToast }) {
             href="#/review"
             target="_blank"
             rel="noopener noreferrer"
-            className="min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium inline-flex items-center justify-center gap-2 transition-colors bg-blue-600 hover:bg-blue-500 text-white"
+            className="min-h-[44px] sm:min-h-[34px] px-3 py-1.5 text-xs rounded-md font-mono font-medium inline-flex items-center justify-center gap-2 transition-colors bg-primary hover:bg-primary/90 text-primary-foreground"
           >
             Open Review Queue
           </a>
-        </div>
-      </div>
+        </>
+      }
+    >
+      {/* Stat Cards Row */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 animate-pg-enter">
+        <StatCard
+          label="Approved Ready"
+          value={approvedQ}
+          tag={`OF ${totalQ}`}
+          description="Signed-off answers ready for Excel export"
+          icon={ShieldCheckIcon}
+          intent="positive"
+          direction="up"
+          onClick={() => navigate('/review?filter=approved')}
+        >
+          <RingProgress
+            value={approvedQ}
+            total={Math.max(1, totalQ)}
+            size={64}
+            strokeWidth={7}
+            tone="success"
+            ariaLabel={`${approvedQ} of ${totalQ} approved`}
+          />
+        </StatCard>
 
-      {/* Needs Attention */}
-      <section className="space-y-3">
-        <h3 className="text-sm font-semibold text-slate-200 uppercase tracking-wider">Needs Attention</h3>
+        <StatCard
+          label="Needs Review"
+          value={metrics.needs_review ?? 0}
+          description="Drafts and caveats awaiting sign-off"
+          icon={ActivityIcon}
+          intent={(metrics.needs_review || 0) > 0 ? 'warning' : 'positive'}
+          direction={(metrics.needs_review || 0) > 0 ? 'up' : undefined}
+          onClick={() => navigate('/review?filter=needs_review')}
+        />
+
+        <StatCard
+          label="Unsupported Claims"
+          value={metrics.unsupported_claims ?? 0}
+          description="Claims lacking direct evidence passages"
+          icon={ShieldAlertIcon}
+          intent={(metrics.unsupported_claims || 0) > 0 ? 'negative' : 'positive'}
+          direction={(metrics.unsupported_claims || 0) > 0 ? 'down' : undefined}
+          onClick={() => navigate('/risk?tab=claims&status=UNSUPPORTED')}
+        />
+
+        <StatCard
+          label="Expired Evidence"
+          value={metrics.expired_evidence ?? 0}
+          description="Citations past their validity window"
+          icon={ShieldAlertIcon}
+          intent={(metrics.expired_evidence || 0) > 0 ? 'negative' : 'positive'}
+          onClick={() => navigate(isAdmin ? '/knowledge' : '/risk?tab=claims&status=EXPIRED')}
+        />
+
+        <StatCard
+          label="Commitments Flagged"
+          value={metrics.high_risk_commitments ?? 0}
+          description="SLA, liability, or certification promises"
+          icon={ShieldAlertIcon}
+          intent={(metrics.high_risk_commitments || 0) > 0 ? 'warning' : 'neutral'}
+          onClick={() => navigate('/risk?tab=commitments')}
+        />
+
+        <StatCard
+          label="Pending Tasks & Stale"
+          value={(metrics.pending_tasks ?? 0) + (metrics.answers_affected_by_changes ?? 0)}
+          tag={`${metrics.answers_affected_by_changes ?? 0} STALE`}
+          description={`${metrics.pending_tasks ?? 0} open evidence/review tasks`}
+          icon={isAdmin ? CheckSquareIcon : GitBranchIcon}
+          intent={(metrics.answers_affected_by_changes || 0) > 0 ? 'negative' : 'neutral'}
+          onClick={() => navigate(isAdmin ? '/tasks' : '/review?filter=stale')}
+        />
+      </section>
+
+      {/* Primary Charts Row */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <DashboardCard title="Risk Distribution" intent="default">
+          <RingProgress
+            ariaLabel="Question risk distribution donut chart"
+            size={128}
+            strokeWidth={14}
+            showLegend
+            centerLabel={`${totalQ}`}
+            centerSub="Questions"
+            segments={[
+              { label: 'Critical', value: riskDist.CRITICAL || 0, tone: 'critical' },
+              { label: 'High', value: riskDist.HIGH || 0, tone: 'destructive' },
+              { label: 'Medium', value: riskDist.MEDIUM || 0, tone: 'warning' },
+              { label: 'Low', value: riskDist.LOW || 0, tone: 'success' },
+            ]}
+          />
+        </DashboardCard>
+
+        <DashboardCard title="Verification Pipeline" intent="default">
+          <div className="space-y-4">
+            <SegmentedBar
+              ariaLabel="Answer status breakdown across workflow"
+              segments={pipelineSegments}
+              showTableToggle
+            />
+            {claimSegments.length > 0 ? (
+              <div className="pt-2 border-t border-border space-y-1.5">
+                <div className="text-[11px] font-mono uppercase text-muted-foreground">
+                  Atomic Claim Verification Statuses
+                </div>
+                <SegmentedBar
+                  ariaLabel="Claim verification status breakdown"
+                  segments={claimSegments}
+                />
+              </div>
+            ) : (
+              analyticsUnavailable && (
+                <div className="text-[11px] font-mono text-muted-foreground pt-2 border-t border-border">
+                  Extended claim-status breakdown appears once the analytics endpoint is active on the backend.
+                </div>
+              )
+            )}
+          </div>
+        </DashboardCard>
+      </section>
+
+      {/* Time Series + Freshness + Topic Heatmap */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <DashboardCard
+          title="Review & Approval Activity"
+          addon={<Badge variant="neutral">{activityPeriod === 'week' ? '7D' : '30D'}</Badge>}
+        >
+          <AreaChart
+            data={dailySeries}
+            series={[
+              { key: 'approvals', label: 'Approved', tone: 'success' },
+              { key: 'rejections', label: 'Rejected', tone: 'destructive' },
+            ]}
+            periods={[
+              { id: 'week', label: 'Week' },
+              { id: 'month', label: 'Month' },
+            ]}
+            activePeriod={activityPeriod}
+            onPeriodChange={setActivityPeriod}
+            loading={analyticsRes.loading && !analytics}
+            emptyTitle="No recorded approval decisions in the last 30 days"
+            emptyDescription="Approve or reject questions in the Review Queue to plot daily verification velocity."
+          />
+        </DashboardCard>
+
+        <DashboardCard title="Evidence Freshness Timeline" intent="default">
+          <TimelineChart
+            items={freshnessItems}
+            loading={analyticsRes.loading && docsFallbackRes.loading}
+            emptyTitle="No dated KB documents"
+            emptyDescription="Upload policy documents or set expiry dates in Knowledge Base to track freshness."
+          />
+        </DashboardCard>
+      </section>
+
+      {/* Evaluation Benchmark + Commitments + Topic Heatmap */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <DashboardCard
+          title="Evaluation: Plain RAG vs ProofGuard"
+          intent="success"
+          addon={
+            <Badge variant="outline">
+              {evalSource?.embedding_model || 'BAAI/bge-small-en-v1.5'}
+            </Badge>
+          }
+        >
+          <div className="space-y-2">
+            <BarChart
+              data={evalComparisonData}
+              series={[
+                { key: 'baseline', label: 'Plain RAG Baseline', tone: 'neutral' },
+                { key: 'proofguard', label: 'ProofGuard Full Pipeline', tone: 'success' },
+              ]}
+              orientation="horizontal"
+              maxValue={100}
+              unit="%"
+              ariaLabel="60-question benchmark comparison percentage chart"
+            />
+            <div className="text-[11px] font-mono text-muted-foreground pt-1">
+              Source: 60-question CloudDesk suite ({evalSource?.mode || 'deterministic_mock'},{' '}
+              {evalSource?.embedding_backend || 'sentence_transformers'}).
+            </div>
+          </div>
+        </DashboardCard>
+
+        <DashboardCard title="Commitments & Topic Risk" intent="warning">
+          <div className="space-y-4">
+            <BarChart
+              data={commitmentsChartData}
+              series={[{ key: 'value', label: 'Flags', tone: 'warning' }]}
+              orientation="horizontal"
+              loading={analyticsRes.loading && !analytics}
+              emptyTitle="No commitment flags recorded"
+              emptyDescription="Commitment firewall findings by category (SLA, Legal, Security) appear here."
+            />
+            {(analytics?.topic_risk_matrix || []).length > 0 && (
+              <div className="pt-2 border-t border-border">
+                <div className="text-[11px] font-mono uppercase text-muted-foreground mb-2">
+                  Topic × Risk Matrix
+                </div>
+                <HeatmapGrid rows={analytics.topic_risk_matrix} />
+              </div>
+            )}
+          </div>
+        </DashboardCard>
+      </section>
+
+      {/* Needs Attention Action Cards */}
+      <DashboardCard title="Actionable Queue Links" intent="default">
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
           {attentionItems.map((item) => {
-            const href = toHashHref(item.to);
+            const href = `#${item.to}`;
             const openNew = item.to.startsWith('/review');
             return (
               <a
@@ -145,56 +541,22 @@ export default function DashboardPage({ user, navigate, pushToast }) {
                   e.preventDefault();
                   navigate(item.to);
                 }}
-                className="block text-left bg-slate-900 hover:bg-slate-800/80 border border-slate-800 hover:border-slate-700 rounded-xl p-4 space-y-2 transition-colors cursor-pointer"
+                className="block text-left bg-accent hover:bg-pop border border-border hover:border-primary/60 rounded p-3.5 space-y-2 transition-colors cursor-pointer"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-white">
-                    {item.label}
-                  </span>
+                  <span className="text-xs font-mono font-semibold text-foreground">{item.label}</span>
                   <StatusChip status={item.count > 0 ? item.tone : 'CURRENT'} label={`${item.count}`} />
                 </div>
-                <p className="text-xs text-slate-400">{item.hint}</p>
+                <p className="text-xs text-muted-foreground">{item.hint}</p>
               </a>
             );
           })}
         </div>
-      </section>
-
-      {/* Honest Metrics */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        {[
-          { label: 'Total Questions', value: metrics.total_questions ?? 0, cls: 'text-white' },
-          { label: 'Approved Ready to Export', value: metrics.approved_questions ?? 0, cls: 'text-emerald-400' },
-          { label: 'Insufficient Evidence', value: metrics.insufficient_evidence ?? 0, cls: 'text-red-400' },
-          { label: 'KB Documents', value: metrics.kb_documents ?? 0, cls: 'text-blue-400' },
-        ].map((m) => (
-          <div key={m.label} className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-            <div className="text-xs text-slate-400">{m.label}</div>
-            <div className={`text-2xl sm:text-3xl font-bold mt-1.5 ${m.cls}`}>{m.value}</div>
-          </div>
-        ))}
-      </section>
-
-      {/* Risk Distribution */}
-      <section className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="text-sm font-semibold text-white">Risk Distribution Across Questions</div>
-        <div className="h-3.5 w-full bg-slate-800 rounded-full overflow-hidden flex">
-          <div style={{ width: `${(riskDist.LOW / riskTotal) * 100}%` }} className="bg-emerald-500" />
-          <div style={{ width: `${(riskDist.MEDIUM / riskTotal) * 100}%` }} className="bg-amber-500" />
-          <div style={{ width: `${(riskDist.HIGH / riskTotal) * 100}%` }} className="bg-orange-500" />
-          <div style={{ width: `${(riskDist.CRITICAL / riskTotal) * 100}%` }} className="bg-red-600" />
-        </div>
-        <div className="flex flex-wrap gap-4 text-xs text-slate-300">
-          <span>Low: {riskDist.LOW}</span>
-          <span>Medium: {riskDist.MEDIUM}</span>
-          <span>High: {riskDist.HIGH}</span>
-          <span>Critical: {riskDist.CRITICAL}</span>
-        </div>
-      </section>
+      </DashboardCard>
 
       {data?.models?.data_handling_note && (
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 text-xs text-slate-300">
-          <span className="font-semibold text-blue-300">Model &amp; Data-Handling Disclosure: </span>
+        <div className="rounded p-3 border border-border bg-background text-xs font-mono text-muted-foreground">
+          <span className="font-semibold text-primary">Model &amp; Data-Handling Disclosure: </span>
           {data.models.data_handling_note}
         </div>
       )}
@@ -209,6 +571,6 @@ export default function DashboardPage({ user, navigate, pushToast }) {
         onConfirm={handleResetDemo}
         body="This restores all 9 fictional CloudDesk policy documents, 60 questionnaire rows, pre-seeded baselines, and logs DEMO_DATA_RESET in the Audit Log. Any temporary edits in the demo org will be reset cleanly."
       />
-    </div>
+    </PageFrame>
   );
 }

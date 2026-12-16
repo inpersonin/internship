@@ -1,24 +1,38 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../api/client.js';
-import { Button, ErrorPanel } from '../components/ui.jsx';
+import {
+  Bullet,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  ErrorPanel,
+  ProofGuardMark,
+  ShieldCheckIcon,
+  Tabs,
+} from '../components/ui.jsx';
 
 const DEMO_CREDENTIALS = {
   admin: {
-    email: 'demo-admin@proofguard.demo',
-    password: 'DemoAdmin!2026',
+    email: import.meta.env.VITE_DEMO_ADMIN_EMAIL || 'demo-admin@proofguard.demo',
+    password: import.meta.env.VITE_DEMO_ADMIN_PASSWORD || 'DemoAdmin!2026',
   },
   reviewer: {
-    email: 'demo-reviewer@proofguard.demo',
-    password: 'DemoReviewer!2026',
+    email: import.meta.env.VITE_DEMO_REVIEWER_EMAIL || 'demo-reviewer@proofguard.demo',
+    password: import.meta.env.VITE_DEMO_REVIEWER_PASSWORD || 'DemoReviewer!2026',
   },
 };
 
-const WAKE_BACKOFF_MS = [2000, 3000, 4000, 6000, 8000, 10000, 10000, 10000];
+const WAKE_BACKOFF_MS = [3000, 5000, 7000, 10000, 12000, 15000];
 
 function isTransientWakeError(err) {
   if (!err) return true;
-  if (!err.status) return true; // network error / timeout / CORS on 502/503 proxy
-  return err.status >= 500 || err.status === 408 || err.status === 429;
+  if (!err.status || err.status >= 500) return true;
+  return /failed to fetch|network|timeout|abort|load failed|bad gateway|service unavailable/i.test(
+    err.message || ''
+  );
 }
 
 export default function LoginPage({ onLogin, navigate }) {
@@ -90,7 +104,6 @@ export default function LoginPage({ onLogin, navigate }) {
         return;
       }
 
-      // Sleeping HF Space / cold-start recovery loop
       setWakingMsg('Waking up the server, this can take up to a minute...');
       const ready = await waitForServerHealth();
       if (!mountedRef.current) return;
@@ -139,137 +152,214 @@ export default function LoginPage({ onLogin, navigate }) {
   const anyBusy = Boolean(loading || demoLoadingRole);
 
   return (
-    <div className="min-h-screen bg-bg-canvas text-slate-100 flex items-center justify-center p-3 sm:p-4">
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-7 space-y-4 sm:space-y-5 shadow-2xl">
-        <div className="space-y-1">
-          <div className="text-xs uppercase tracking-widest text-blue-400 font-semibold">
-            ProofGuard AI
-          </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-white">One-Click Live Demo &amp; Sign In</h1>
-          <p className="text-xs text-slate-300">
-            Demo uses synthetic CloudDesk data only.
-          </p>
+    <div className="min-h-screen bg-muted text-foreground flex items-center justify-center p-3 sm:p-6">
+      <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Login Card (First on mobile so one-click demo buttons need zero scrolling on 360px) */}
+        <div className="lg:col-span-6 lg:order-2">
+          <Card className="h-full ring-2 ring-pop">
+            <CardHeader>
+              <CardTitle>
+                <Bullet variant="primary" />
+                <span>Access Gateway</span>
+              </CardTitle>
+              <Badge variant="outline">Synthetic Demo</Badge>
+            </CardHeader>
+            <CardContent className="p-4 sm:p-6 space-y-5">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2.5 lg:hidden">
+                  <div className="size-8 rounded bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+                    <ProofGuardMark className="size-5" />
+                  </div>
+                  <span className="font-display font-bold text-lg">PROOFGUARD AI</span>
+                </div>
+                <h1 className="text-xl sm:text-2xl font-display font-bold text-foreground">
+                  One-Click Live Demo &amp; Sign In
+                </h1>
+                <p className="text-xs font-mono text-muted-foreground">
+                  Demo uses synthetic CloudDesk data only.
+                </p>
+              </div>
+
+              {/* Prominent One-Click Demo Buttons */}
+              <div className="bg-accent border border-primary/40 rounded-lg p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-semibold text-foreground uppercase">
+                    Instant Demo Access
+                  </span>
+                  <Badge variant="outline">1-Click</Badge>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2">
+                  <Button
+                    variant="primary"
+                    loading={demoLoadingRole === 'admin'}
+                    disabled={anyBusy}
+                    onClick={() => handleDemoLogin('admin')}
+                    className="w-full"
+                  >
+                    {demoLoadingRole === 'admin' ? 'Signing in as Demo Admin...' : 'Demo Login — Admin'}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    loading={demoLoadingRole === 'reviewer'}
+                    disabled={anyBusy}
+                    onClick={() => handleDemoLogin('reviewer')}
+                    className="w-full"
+                  >
+                    {demoLoadingRole === 'reviewer' ? 'Signing in as Demo Reviewer...' : 'Demo Login — Reviewer'}
+                  </Button>
+                </div>
+
+                {wakingMsg && (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2.5 text-xs font-mono text-warning bg-warning/10 border border-warning/50 rounded p-2.5"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 rounded-full border-2 border-warning border-t-transparent animate-spin shrink-0"
+                    />
+                    <span>{wakingMsg}</span>
+                  </div>
+                )}
+              </div>
+
+              {error && (
+                <ErrorPanel
+                  message={error}
+                  onRetry={failedDemoRole ? () => handleDemoLogin(failedDemoRole) : undefined}
+                />
+              )}
+
+              {/* Standard Account Form */}
+              <div className="pt-3 border-t border-border space-y-3">
+                <Tabs
+                  className="w-full"
+                  activeTab={role}
+                  onChange={(nextRole) => {
+                    if (anyBusy) return;
+                    setRole(nextRole);
+                    setError('');
+                    setFailedDemoRole('');
+                  }}
+                  tabs={[
+                    { id: 'admin', label: 'Admin sign-in' },
+                    { id: 'reviewer', label: 'Reviewer sign-in' },
+                  ]}
+                />
+
+                <form onSubmit={handleSubmit} className="space-y-3">
+                  <div>
+                    <label htmlFor="login-email" className="block text-xs font-mono text-muted-foreground mb-1">
+                      Work Email
+                    </label>
+                    <input
+                      id="login-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={role === 'admin' ? 'admin@clouddesk.io' : 'reviewer@clouddesk.io'}
+                      className="w-full min-h-[44px] bg-muted border border-border rounded px-3 py-2 text-sm text-foreground"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="login-password" className="block text-xs font-mono text-muted-foreground mb-1">
+                      Password
+                    </label>
+                    <input
+                      id="login-password"
+                      type="password"
+                      required
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      className="w-full min-h-[44px] bg-muted border border-border rounded px-3 py-2 text-sm text-foreground"
+                    />
+                  </div>
+
+                  <Button type="submit" loading={loading} disabled={anyBusy} className="w-full">
+                    {role === 'admin' ? 'Sign in as Admin' : 'Sign in as Reviewer'}
+                  </Button>
+                </form>
+              </div>
+            </CardContent>
+          </Card>
         </div>
 
-        {/* One-Click Demo Buttons at the top (visible immediately on 360px mobile) */}
-        <div className="bg-slate-950/90 border border-blue-800/60 rounded-xl p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-blue-200">Instant Demo Access (One Click)</span>
-            <span className="text-[11px] px-2 py-0.5 rounded bg-blue-950/90 border border-blue-700/70 text-blue-200">
-              No Password Needed
-            </span>
-          </div>
+        {/* Left Brand / Architecture Panel */}
+        <div className="hidden lg:block lg:col-span-6 lg:order-1">
+          <Card className="h-full ring-2 ring-pop">
+            <CardHeader>
+              <CardTitle>
+                <Bullet variant="success" />
+                <span>ProofGuard Verification Engine</span>
+              </CardTitle>
+              <Badge variant="success">Evidence-First</Badge>
+            </CardHeader>
+            <CardContent className="p-6 flex flex-col justify-between gap-6 bg-accent">
+              <div className="space-y-4">
+                <div className="flex items-center gap-3.5">
+                  <div className="size-12 rounded-md bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+                    <ProofGuardMark className="size-7" />
+                  </div>
+                  <div>
+                    <div className="font-display font-bold text-2xl tracking-wide text-foreground">
+                      PROOFGUARD AI
+                    </div>
+                    <div className="text-xs font-mono uppercase tracking-widest text-muted-foreground">
+                      Security Questionnaire Governance
+                    </div>
+                  </div>
+                </div>
 
-          <div className="grid grid-cols-1 gap-2">
-            <Button
-              variant="primary"
-              loading={demoLoadingRole === 'admin'}
-              disabled={anyBusy}
-              onClick={() => handleDemoLogin('admin')}
-              className="w-full"
-            >
-              {demoLoadingRole === 'admin' ? 'Signing in as Demo Admin...' : 'Demo Login — Admin'}
-            </Button>
-            <Button
-              variant="secondary"
-              loading={demoLoadingRole === 'reviewer'}
-              disabled={anyBusy}
-              onClick={() => handleDemoLogin('reviewer')}
-              className="w-full"
-            >
-              {demoLoadingRole === 'reviewer' ? 'Signing in as Demo Reviewer...' : 'Demo Login — Reviewer'}
-            </Button>
-          </div>
+                <p className="text-sm text-foreground/85 prose-measure">
+                  Every drafted security response is decomposed into atomic factual claims, checked against
+                  dated and scoped knowledge passages, audited by a second-pass critic, and gated behind
+                  human sign-off.
+                </p>
+              </div>
 
-          {wakingMsg && (
-            <div
-              role="status"
-              className="flex items-center gap-2.5 text-xs text-amber-200 bg-amber-950/60 border border-amber-700/70 rounded-lg p-2.5"
-            >
-              <span
-                aria-hidden="true"
-                className="h-3.5 w-3.5 rounded-full border-2 border-amber-300 border-t-transparent animate-spin shrink-0"
-              />
-              <span>{wakingMsg}</span>
-            </div>
-          )}
-        </div>
+              <div className="space-y-2.5">
+                {[
+                  {
+                    title: '01 / Claim-Level Verification',
+                    desc: 'Checks every sentence independently against retrieved KB passages with date & scope guards.',
+                    tone: 'success',
+                  },
+                  {
+                    title: '02 / Commitment Firewall',
+                    desc: 'Flags SLA uptime, liability, or certification promises; blocks critical ungrounded claims.',
+                    tone: 'warning',
+                  },
+                  {
+                    title: '03 / Change Impact & Lineage',
+                    desc: 'Version diffs invalidate stale approvals while preserving immutable historical records.',
+                    tone: 'primary',
+                  },
+                ].map((f) => (
+                  <div key={f.title} className="bg-card border border-border rounded p-3 space-y-1">
+                    <div className="flex items-center gap-2 text-xs font-mono font-semibold text-foreground">
+                      <Bullet size="sm" variant={f.tone} />
+                      <span>{f.title}</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">{f.desc}</p>
+                  </div>
+                ))}
+              </div>
 
-        {error && (
-          <div className="space-y-2">
-            <ErrorPanel
-              message={error}
-              onRetry={failedDemoRole ? () => handleDemoLogin(failedDemoRole) : undefined}
-            />
-          </div>
-        )}
-
-        {/* Standard Email + Password Form */}
-        <div className="pt-2 border-t border-slate-800 space-y-3">
-          <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1 rounded-xl border border-slate-800" role="tablist">
-            {[
-              { id: 'admin', label: 'Admin sign-in' },
-              { id: 'reviewer', label: 'Reviewer sign-in' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={role === tab.id}
-                disabled={anyBusy}
-                onClick={() => {
-                  setRole(tab.id);
-                  setError('');
-                  setFailedDemoRole('');
-                }}
-                className={`min-h-[44px] rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                  role === tab.id
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-3">
-            <div>
-              <label htmlFor="login-email" className="block text-xs font-medium text-slate-300 mb-1">
-                Work Email
-              </label>
-              <input
-                id="login-email"
-                type="email"
-                required
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder={role === 'admin' ? 'admin@clouddesk.io' : 'reviewer@clouddesk.io'}
-                className="w-full min-h-[44px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="login-password" className="block text-xs font-medium text-slate-300 mb-1">
-                Password
-              </label>
-              <input
-                id="login-password"
-                type="password"
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter your password"
-                className="w-full min-h-[44px] bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-              />
-            </div>
-
-            <Button type="submit" loading={loading} disabled={anyBusy} className="w-full">
-              {role === 'admin' ? 'Sign in as Admin' : 'Sign in as Reviewer'}
-            </Button>
-          </form>
+              <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground border-t border-border pt-3">
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldCheckIcon className="size-3.5 text-success" />
+                  <span>scrypt + HMAC-SHA256 sessions</span>
+                </span>
+                <span>CloudDesk Synthetic Dataset</span>
+              </div>
+            </CardContent>
+          </Card>
         </div>
       </div>
     </div>

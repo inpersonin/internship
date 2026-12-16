@@ -1,13 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import { apiRequest } from '../api/client.js';
 import { useResource } from '../hooks/useResource.js';
+import { PageFrame } from '../components/Layout.jsx';
 import {
   Button,
   ConfirmDialog,
+  DashboardCard,
   EmptyState,
   ErrorPanel,
   Skeleton,
   StatusChip,
+  UsersIcon,
 } from '../components/ui.jsx';
 
 export function UsersPage({ user: currentUser, pushToast }) {
@@ -80,85 +83,76 @@ export function UsersPage({ user: currentUser, pushToast }) {
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold text-white">Team & Access Management</h1>
-        <p className="text-xs text-slate-400">
-          Create reviewer or admin accounts and activate or revoke access for organization{' '}
-          <span className="text-slate-200 font-medium">{currentUser.org_id}</span>.
-        </p>
-      </div>
-
-      {/* Create account form */}
-      <form
-        onSubmit={handleCreate}
-        className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4"
-      >
-        <div className="text-sm font-medium text-white">Create User Account</div>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-xs text-slate-300 mb-1" htmlFor="u-name">
-              Full Name
-            </label>
-            <input
-              id="u-name"
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Asha Verma"
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white min-h-[44px]"
-            />
+    <PageFrame
+      title="Users & Access"
+      description={`Workspace ${currentUser.org_id} · ${users.length} accounts`}
+      icon={UsersIcon}
+    >
+      <DashboardCard title="Create User Account">
+        <form onSubmit={handleCreate} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="u-name">
+                Full Name
+              </label>
+              <input
+                id="u-name"
+                type="text"
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Asha Verma"
+                className="w-full rounded bg-muted border border-border px-3 py-2 text-sm text-foreground min-h-[44px]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="u-email">
+                Email
+              </label>
+              <input
+                id="u-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="asha@clouddesk.io"
+                className="w-full rounded bg-muted border border-border px-3 py-2 text-sm text-foreground min-h-[44px]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="u-pass">
+                Password (min 8 chars)
+              </label>
+              <input
+                id="u-pass"
+                type="password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full rounded bg-muted border border-border px-3 py-2 text-sm text-foreground min-h-[44px]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="u-role">
+                Role
+              </label>
+              <select
+                id="u-role"
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                className="w-full rounded bg-muted border border-border px-3 py-2 text-sm font-mono text-foreground min-h-[44px]"
+              >
+                <option value="reviewer">Reviewer</option>
+                <option value="admin">Admin</option>
+              </select>
+            </div>
           </div>
-          <div>
-            <label className="block text-xs text-slate-300 mb-1" htmlFor="u-email">
-              Email
-            </label>
-            <input
-              id="u-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="asha@clouddesk.io"
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white min-h-[44px]"
-            />
+          <div className="flex justify-end">
+            <Button type="submit" loading={creating}>Create User</Button>
           </div>
-          <div>
-            <label className="block text-xs text-slate-300 mb-1" htmlFor="u-pass">
-              Password (min 8 chars)
-            </label>
-            <input
-              id="u-pass"
-              type="password"
-              required
-              minLength={8}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white min-h-[44px]"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-300 mb-1" htmlFor="u-role">
-              Role
-            </label>
-            <select
-              id="u-role"
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white min-h-[44px]"
-            >
-              <option value="reviewer">Reviewer</option>
-              <option value="admin">Admin</option>
-            </select>
-          </div>
-        </div>
-        <div className="flex justify-end">
-          <Button type="submit" loading={creating}>
-            Create User
-          </Button>
-        </div>
-      </form>
+        </form>
+      </DashboardCard>
 
       {usersRes.error && <ErrorPanel message={usersRes.error} onRetry={usersRes.refresh} />}
       {usersRes.loading && !users.length && <Skeleton rows={3} />}
@@ -167,11 +161,11 @@ export function UsersPage({ user: currentUser, pushToast }) {
       {/* Mobile cards */}
       <div className="space-y-3 md:hidden">
         {users.map((u) => (
-          <div key={u.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+          <div key={u.id} className="bg-background border border-border rounded p-4 space-y-2">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <div className="text-sm font-semibold text-white">{u.name}</div>
-                <div className="text-xs text-slate-400">{u.email}</div>
+                <div className="text-sm font-semibold text-foreground">{u.name}</div>
+                <div className="text-xs font-mono text-muted-foreground">{u.email}</div>
               </div>
               <StatusChip status={u.is_active ? 'ACTIVE' : 'INACTIVE'} />
             </div>
@@ -188,11 +182,7 @@ export function UsersPage({ user: currentUser, pushToast }) {
                   {u.id === currentUser.id ? 'Current Session' : u.is_active ? 'Deactivate' : 'Activate'}
                 </Button>
                 {u.id !== currentUser.id && (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() => setDeleteTarget(u)}
-                  >
+                  <Button size="sm" variant="danger" onClick={() => setDeleteTarget(u)}>
                     Delete
                   </Button>
                 )}
@@ -204,9 +194,9 @@ export function UsersPage({ user: currentUser, pushToast }) {
 
       {/* Desktop table */}
       {users.length > 0 && (
-        <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+        <div className="hidden md:block bg-background border border-border rounded-lg overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
+            <thead className="bg-accent text-xs font-mono uppercase text-muted-foreground border-b border-border">
               <tr>
                 <th className="px-4 py-3">User</th>
                 <th className="px-4 py-3">Role</th>
@@ -214,19 +204,15 @@ export function UsersPage({ user: currentUser, pushToast }) {
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody className="divide-y divide-border">
               {users.map((u) => (
-                <tr key={u.id} className="hover:bg-slate-800/40">
+                <tr key={u.id} className="hover:bg-accent/50">
                   <td className="px-4 py-3">
-                    <div className="font-medium text-white">{u.name}</div>
-                    <div className="text-xs text-slate-400">{u.email}</div>
+                    <div className="font-medium text-foreground">{u.name}</div>
+                    <div className="text-xs font-mono text-muted-foreground">{u.email}</div>
                   </td>
-                  <td className="px-4 py-3">
-                    <StatusChip status={u.role} />
-                  </td>
-                  <td className="px-4 py-3">
-                    <StatusChip status={u.is_active ? 'ACTIVE' : 'INACTIVE'} />
-                  </td>
+                  <td className="px-4 py-3"><StatusChip status={u.role} /></td>
+                  <td className="px-4 py-3"><StatusChip status={u.is_active ? 'ACTIVE' : 'INACTIVE'} /></td>
                   <td className="px-4 py-3 text-right">
                     <div className="inline-flex items-center justify-end gap-2">
                       <Button
@@ -239,11 +225,7 @@ export function UsersPage({ user: currentUser, pushToast }) {
                         {u.id === currentUser.id ? 'Current Session' : u.is_active ? 'Deactivate' : 'Activate'}
                       </Button>
                       {u.id !== currentUser.id && (
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => setDeleteTarget(u)}
-                        >
+                        <Button size="sm" variant="danger" onClick={() => setDeleteTarget(u)}>
                           Delete
                         </Button>
                       )}
@@ -267,12 +249,14 @@ export function UsersPage({ user: currentUser, pushToast }) {
         body={
           deleteTarget ? (
             <p>
-              Permanently delete <strong className="text-white">{deleteTarget.name}</strong> ({deleteTarget.email})?
+              Permanently delete <strong className="text-foreground">{deleteTarget.name}</strong> ({deleteTarget.email})?
               This immediately revokes their session and removes the account.
             </p>
           ) : null
         }
       />
-    </div>
+    </PageFrame>
   );
 }
+
+export default UsersPage;

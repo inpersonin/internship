@@ -1,16 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { apiRequest } from '../api/client.js';
 import { useResource } from '../hooks/useResource.js';
+import { PageFrame } from '../components/Layout.jsx';
 import {
+  Badge,
+  BookIcon,
   Button,
+  DashboardCard,
   Drawer,
   EmptyState,
   ErrorPanel,
   ProgressBar,
+  RefreshIcon,
   Skeleton,
   StatusChip,
+  UploadIcon,
   formatLabel,
 } from '../components/ui.jsx';
+import { BarChart, GaugeBar, TimelineChart } from '../components/charts/index.js';
 
 const CATEGORIES = ['security', 'privacy', 'infrastructure', 'compliance', 'sla', 'general'];
 
@@ -24,6 +31,15 @@ function formatDiffSummary(diff) {
   return entries
     .map(([k, v]) => `${formatLabel(k)}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
     .join(' · ');
+}
+
+function computeExpiryInfo(expiryDate) {
+  if (!expiryDate) return { daysLeft: null, pct: 100, tone: 'neutral', label: 'No expiry set' };
+  const ms = new Date(expiryDate).getTime() - Date.now();
+  const daysLeft = Math.ceil(ms / 86400000);
+  if (daysLeft < 0) return { daysLeft, pct: 100, tone: 'destructive', label: `Expired ${Math.abs(daysLeft)}d ago` };
+  if (daysLeft <= 45) return { daysLeft, pct: Math.max(15, Math.round((daysLeft / 365) * 100)), tone: 'warning', label: `${daysLeft}d left` };
+  return { daysLeft, pct: Math.min(100, Math.round((daysLeft / 365) * 100)), tone: 'success', label: `${daysLeft}d left` };
 }
 
 export function KnowledgePage({ pushToast }) {
@@ -64,12 +80,49 @@ export function KnowledgePage({ pushToast }) {
   );
 
   const docs = useMemo(() => (Array.isArray(docsRes.data) ? docsRes.data : []), [docsRes.data]);
-  const versions = useMemo(
-    () => (Array.isArray(versionsRes.data) ? versionsRes.data : []),
-    [versionsRes.data]
+  const versions = useMemo(() => (Array.isArray(versionsRes.data) ? versionsRes.data : []), [versionsRes.data]);
+
+  const categoryCounts = useMemo(() => {
+    const map = {};
+    docs.forEach((d) => {
+      const cat = formatLabel(d.category || 'general');
+      map[cat] = (map[cat] || 0) + 1;
+    });
+    return Object.entries(map).map(([label, value]) => ({ label, value, tone: 'primary' }));
+  }, [docs]);
+
+  const expiryTimeline = useMemo(
+    () =>
+      [...docs]
+        .sort((a, b) => String(a.expiry_date || '9999').localeCompare(String(b.expiry_date || '9999')))
+        .slice(0, 8)
+        .map((d) => {
+          const ex = computeExpiryInfo(d.expiry_date);
+          return {
+            id: d.id,
+            title: d.title,
+            subtitle: `${formatLabel(d.category)} · v${d.version_number} · ${d.passage_count} passages`,
+            dateLabel: d.expiry_date || 'Undated',
+            statusLabel: ex.label,
+            tone: ex.tone,
+          };
+        }),
+    [docs]
   );
 
-  // Stop polling once job completes or fails
+  const versionTimeline = useMemo(
+    () =>
+      versions.map((v) => ({
+        id: v.id,
+        title: `v${v.version_number} · ${formatLabel(v.change_type || 'INITIAL')}`,
+        subtitle: formatDiffSummary(v.diff_summary) || 'Snapshot indexed',
+        dateLabel: v.expiry_date ? `Exp: ${v.expiry_date}` : 'No expiry',
+        statusLabel: formatLabel(v.status),
+        tone: v.status === 'ACTIVE' ? 'success' : v.status === 'EXPIRED' ? 'destructive' : 'neutral',
+      })),
+    [versions]
+  );
+
   const job = jobRes.data;
   useEffect(() => {
     if (!uploadJobId || !job) return;
@@ -87,7 +140,7 @@ export function KnowledgePage({ pushToast }) {
   async function handleUpload(e) {
     e.preventDefault();
     if (!file) {
-      pushToast('Choose a Markdown, TXT, or PDF file first.', 'error');
+      pushToast('Choose a TXT, PDF, DOCX, or CSV file first.', 'error');
       return;
     }
     setUploading(true);
@@ -155,101 +208,106 @@ export function KnowledgePage({ pushToast }) {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-white">Knowledge Base</h1>
-          <p className="text-xs text-slate-400">
-            Upload policy documents, monitor background indexing, inspect versions, and manage validity dates.
-          </p>
-        </div>
+    <PageFrame
+      title="Knowledge Base"
+      description={`${docs.length} source documents · Chunked & embedded for evidence retrieval`}
+      icon={BookIcon}
+      actions={
         <Button variant="secondary" size="sm" onClick={docsRes.refresh} loading={docsRes.validating}>
-          Refresh
+          <RefreshIcon className="size-3.5" />
+          <span>Refresh</span>
         </Button>
-      </div>
-
+      }
+    >
       {/* Upload Form */}
-      <form
-        onSubmit={handleUpload}
-        className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-4"
-      >
-        <div className="text-sm font-medium text-white">Upload Evidence Document</div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1" htmlFor="kb-file">
-              Document (.txt, .pdf, .docx, .csv)
-            </label>
-            <input
-              id="kb-file"
-              type="file"
-              accept=".txt,.pdf,.docx,.csv"
-              onChange={(e) => setFile(e.target.files?.[0] || null)}
-              className="block w-full text-xs text-slate-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-100 hover:file:bg-slate-700"
-            />
+      <DashboardCard title="Upload Evidence Document" addon={<UploadIcon className="size-4 text-muted-foreground" />}>
+        <form onSubmit={handleUpload} className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="kb-file">
+                Document (.txt, .pdf, .docx, .csv)
+              </label>
+              <input
+                id="kb-file"
+                type="file"
+                accept=".txt,.pdf,.docx,.csv"
+                onChange={(e) => setFile(e.target.files?.[0] || null)}
+                className="block w-full text-xs font-mono text-foreground file:mr-3 file:py-2 file:px-3 file:rounded file:border file:border-border file:bg-secondary file:text-foreground hover:file:bg-accent"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="kb-title">
+                Title (optional)
+              </label>
+              <input
+                id="kb-title"
+                type="text"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g., SOC 2 Security Policy"
+                className="w-full rounded bg-muted border border-border px-3 py-2 text-sm text-foreground min-h-[44px]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="kb-cat">
+                Category
+              </label>
+              <select
+                id="kb-cat"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="w-full rounded bg-muted border border-border px-3 py-2 text-sm font-mono text-foreground min-h-[44px]"
+              >
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {formatLabel(c)}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1" htmlFor="kb-title">
-              Title (optional)
-            </label>
-            <input
-              id="kb-title"
-              type="text"
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., SOC 2 Security Policy"
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white min-h-[44px]"
-            />
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {dupWarning ? (
+              <span className="text-xs font-mono text-warning">
+                Note: A document with identical content already exists in this workspace.
+              </span>
+            ) : (
+              <span className="text-xs font-mono text-muted-foreground">
+                Uploads are chunked and embedded in the background so the UI stays responsive.
+              </span>
+            )}
+            <Button type="submit" loading={uploading} disabled={!file}>
+              Upload Document
+            </Button>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1" htmlFor="kb-cat">
-              Category
-            </label>
-            <select
-              id="kb-cat"
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-sm text-white min-h-[44px]"
-            >
-              {CATEGORIES.map((c) => (
-                <option key={c} value={c}>
-                  {formatLabel(c)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {dupWarning ? (
-            <span className="text-xs text-amber-300">
-              Note: A document with identical content already exists in this workspace.
-            </span>
-          ) : (
-            <span className="text-xs text-slate-500">
-              Uploads are chunked and embedded in the background so the UI stays responsive.
-            </span>
-          )}
-          <Button type="submit" loading={uploading} disabled={!file}>
-            Upload Document
-          </Button>
-        </div>
-      </form>
+        </form>
+      </DashboardCard>
 
-      {/* Active processing progress */}
       {uploadJobId && job && (
-        <div className="bg-slate-900 border border-blue-800/70 rounded-xl p-4 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-blue-200">
-              Indexing document: {job.current_label || 'Starting...'}
-            </span>
-            <StatusChip status={job.status} />
-          </div>
+        <DashboardCard title={`Indexing Document: ${job.current_label || 'Starting...'}`} addon={<StatusChip status={job.status} />}>
           <ProgressBar value={job.done} total={job.total || 1} rightLabel={`${job.done}/${job.total || 1}`} />
+        </DashboardCard>
+      )}
+
+      {/* Analytics Row */}
+      {docs.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <DashboardCard title="Coverage by Category">
+            <BarChart
+              data={categoryCounts}
+              series={[{ key: 'value', label: 'Documents', tone: 'primary' }]}
+              orientation="horizontal"
+              ariaLabel="Knowledge base document count by category"
+            />
+          </DashboardCard>
+          <DashboardCard title="Expiry Horizon Timeline">
+            <TimelineChart items={expiryTimeline} />
+          </DashboardCard>
         </div>
       )}
 
       {docsRes.error && <ErrorPanel message={docsRes.error} onRetry={docsRes.refresh} />}
-      {docsRes.loading && !docs.length && <Skeleton rows={4} />}
-
+      {docsRes.loading && !docs.length && <Skeleton rows={4} variant="grid" />}
       {!docsRes.loading && !docs.length && (
         <EmptyState
           title="No knowledge documents yet"
@@ -257,85 +315,49 @@ export function KnowledgePage({ pushToast }) {
         />
       )}
 
-      {/* Mobile cards */}
+      {/* Document Cards Grid */}
       {docs.length > 0 && (
-        <div className="space-y-3 md:hidden">
-          {docs.map((doc) => (
-            <div key={doc.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-sm font-semibold text-white">{doc.title}</div>
-                  <div className="text-xs text-slate-400">
-                    {formatLabel(doc.category)} · v{doc.version_number} · {doc.passage_count} passages
-                  </div>
-                </div>
-                <StatusChip status={doc.doc_status === 'processing' ? 'PROCESSING' : doc.status || 'ACTIVE'} />
-              </div>
-              <div className="flex flex-wrap gap-2 text-xs text-slate-400">
-                <span>Effective: {doc.effective_date || '—'}</span>
-                <span>Expiry: {doc.expiry_date || '—'}</span>
-                {doc.scope_tag && <span>Scope: {doc.scope_tag}</span>}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                {doc.injection_warnings > 0 && (
-                  <StatusChip status="HIGH" label={`${doc.injection_warnings} Injection Warn`} />
-                )}
-                <Button size="sm" variant="secondary" onClick={() => openInspector(doc)}>
-                  Inspect & Metadata
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Desktop table */}
-      {docs.length > 0 && (
-        <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
-              <tr>
-                <th className="px-4 py-3">Document</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Version</th>
-                <th className="px-4 py-3">Passages</th>
-                <th className="px-4 py-3">Expiry / Scope</th>
-                <th className="px-4 py-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800">
-              {docs.map((doc) => (
-                <tr key={doc.id} className="hover:bg-slate-800/40">
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-white">{doc.title}</div>
-                    <div className="text-xs text-slate-400">
-                      {formatLabel(doc.category)} · {doc.filename}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {docs.map((doc) => {
+            const ex = computeExpiryInfo(doc.expiry_date);
+            return (
+              <DashboardCard
+                key={doc.id}
+                title={formatLabel(doc.category)}
+                intent={doc.doc_status === 'processing' ? 'warning' : ex.tone === 'destructive' ? 'destructive' : 'default'}
+                addon={<Badge variant="secondary">v{doc.version_number}</Badge>}
+              >
+                <div className="space-y-3 flex flex-col justify-between h-full">
+                  <div className="space-y-2">
+                    <div className="font-semibold text-sm text-foreground">{doc.title}</div>
+                    <div className="text-[11px] font-mono text-muted-foreground truncate">
+                      {doc.filename} · {doc.passage_count} passages
                     </div>
-                  </td>
-                  <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1.5">
                       <StatusChip status={doc.doc_status === 'processing' ? 'PROCESSING' : doc.status || 'ACTIVE'} />
                       {doc.injection_warnings > 0 && (
-                        <StatusChip status="HIGH" label={`${doc.injection_warnings} Injection`} />
+                        <StatusChip status="HIGH" label={`${doc.injection_warnings} Injection Warn`} />
                       )}
                       {doc.duplicate_count > 0 && <StatusChip status="MEDIUM" label="Duplicate" />}
                     </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-300">v{doc.version_number}</td>
-                  <td className="px-4 py-3 text-slate-300">{doc.passage_count}</td>
-                  <td className="px-4 py-3 text-xs text-slate-400">
-                    <div>Exp: {doc.expiry_date || 'None'}</div>
-                    <div>Scope: {doc.scope_tag || 'Global'}</div>
-                  </td>
-                  <td className="px-4 py-3 text-right">
+                    <GaugeBar
+                      label={`Expiry: ${doc.expiry_date || 'None'}`}
+                      value={ex.pct}
+                      max={100}
+                      tone={ex.tone}
+                      rightLabel={ex.label}
+                      subtext={`Scope: ${doc.scope_tag || 'Global'}`}
+                    />
+                  </div>
+                  <div className="pt-2 border-t border-border flex justify-end">
                     <Button size="sm" variant="secondary" onClick={() => openInspector(doc)}>
-                      Metadata & Versions
+                      Metadata &amp; Versions
                     </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  </div>
+                </div>
+              </DashboardCard>
+            );
+          })}
         </div>
       )}
 
@@ -349,79 +371,67 @@ export function KnowledgePage({ pushToast }) {
         {selectedDoc && (
           <div className="space-y-6">
             <form onSubmit={saveMetadata} className="space-y-3">
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                Validity & Scope Metadata
+              <div className="text-xs font-mono font-semibold uppercase tracking-wide text-muted-foreground">
+                Validity &amp; Scope Metadata
               </div>
               {metaError && (
-                <div role="alert" className="text-xs text-red-200 bg-red-950/70 border border-red-800 rounded-lg p-2.5">
+                <div role="alert" className="text-xs text-destructive bg-destructive/15 border border-destructive rounded p-2.5">
                   {metaError}
                 </div>
               )}
               <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="meta-cat">
-                  Category
-                </label>
+                <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="meta-cat">Category</label>
                 <select
                   id="meta-cat"
                   value={metaForm.category}
                   onChange={(e) => setMetaForm((f) => ({ ...f, category: e.target.value }))}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                  className="w-full rounded bg-muted border border-border px-3 py-2 text-xs text-foreground"
                 >
                   {CATEGORIES.map((c) => (
-                    <option key={c} value={c}>
-                      {formatLabel(c)}
-                    </option>
+                    <option key={c} value={c}>{formatLabel(c)}</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="meta-eff">
-                  Effective Date (YYYY-MM-DD)
-                </label>
+                <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="meta-eff">Effective Date</label>
                 <input
                   id="meta-eff"
                   type="date"
                   value={metaForm.effective_date}
                   onChange={(e) => setMetaForm((f) => ({ ...f, effective_date: e.target.value }))}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                  className="w-full rounded bg-muted border border-border px-3 py-2 text-xs text-foreground"
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="meta-exp">
-                  Expiry Date (YYYY-MM-DD)
-                </label>
+                <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="meta-exp">Expiry Date</label>
                 <input
                   id="meta-exp"
                   type="date"
                   value={metaForm.expiry_date}
                   onChange={(e) => setMetaForm((f) => ({ ...f, expiry_date: e.target.value }))}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                  className="w-full rounded bg-muted border border-border px-3 py-2 text-xs text-foreground"
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="meta-scope">
-                  Scope Tag
-                </label>
+                <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="meta-scope">Scope Tag</label>
                 <input
                   id="meta-scope"
                   type="text"
                   value={metaForm.scope_tag}
                   onChange={(e) => setMetaForm((f) => ({ ...f, scope_tag: e.target.value }))}
                   placeholder="e.g. production_eu, global"
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                  className="w-full rounded bg-muted border border-border px-3 py-2 text-xs text-foreground"
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-300 mb-1" htmlFor="meta-val">
-                  Validity Period Note
-                </label>
+                <label className="block text-xs font-mono text-muted-foreground mb-1" htmlFor="meta-val">Validity Period Note</label>
                 <input
                   id="meta-val"
                   type="text"
                   value={metaForm.validity_period}
                   onChange={(e) => setMetaForm((f) => ({ ...f, validity_period: e.target.value }))}
                   placeholder="e.g. Annual"
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white"
+                  className="w-full rounded bg-muted border border-border px-3 py-2 text-xs text-foreground"
                 />
               </div>
               <Button type="submit" size="sm" loading={savingMeta} className="w-full">
@@ -429,31 +439,18 @@ export function KnowledgePage({ pushToast }) {
               </Button>
             </form>
 
-            <div className="space-y-2 border-t border-slate-800 pt-4">
-              <div className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                Version History
+            <div className="space-y-2 border-t border-border pt-4">
+              <div className="text-xs font-mono font-semibold uppercase tracking-wide text-muted-foreground">
+                Version Timeline
               </div>
               {versionsRes.error && <ErrorPanel message={versionsRes.error} onRetry={versionsRes.refresh} />}
-              {versionsRes.loading && <Skeleton rows={2} />}
-              {versions.map((v) => {
-                const diffText = formatDiffSummary(v.diff_summary);
-                return (
-                  <div key={v.id} className="bg-slate-950 border border-slate-800 rounded-lg p-3 space-y-1 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-white">v{v.version_number}</span>
-                      <StatusChip status={v.status} />
-                    </div>
-                    <div className="text-slate-400">
-                      {formatLabel(v.change_type || 'INITIAL')} · Exp: {v.expiry_date || '—'}
-                    </div>
-                    {diffText && <div className="text-slate-300 pt-1 break-words">{diffText}</div>}
-                  </div>
-                );
-              })}
+              <TimelineChart items={versionTimeline} loading={versionsRes.loading} emptyTitle="No versions recorded" />
             </div>
           </div>
         )}
       </Drawer>
-    </div>
+    </PageFrame>
   );
 }
+
+export default KnowledgePage;

@@ -1,8 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { apiRequest } from '../api/client.js';
 import { prefetchResource, useResource } from '../hooks/useResource.js';
+import { PageFrame } from '../components/Layout.jsx';
 import {
   Button,
+  CheckSquareIcon,
+  DashboardCard,
   Drawer,
   EmptyState,
   ErrorPanel,
@@ -10,8 +13,9 @@ import {
   StatusChip,
   formatLabel,
 } from '../components/ui.jsx';
+import { RingProgress, TimelineChart } from '../components/charts/index.js';
 
-export function TasksPage({ user, navigate, pushToast }) {
+export function TasksPage({ user, pushToast }) {
   const [statusFilter, setStatusFilter] = useState('OPEN');
   const [editingTask, setEditingTask] = useState(null);
   const [editForm, setEditForm] = useState({
@@ -34,20 +38,49 @@ export function TasksPage({ user, navigate, pushToast }) {
   const usersRes = useResource('users', (signal) => apiRequest('/api/users', { signal }));
 
   const tasks = useMemo(() => tasksRes.data?.items || [], [tasksRes.data]);
-  const users = useMemo(
-    () => (Array.isArray(usersRes.data) ? usersRes.data.filter((u) => u.is_active) : []),
-    [usersRes.data]
-  );
+  const users = useMemo(() => (Array.isArray(usersRes.data) ? usersRes.data : []), [usersRes.data]);
 
-  function openTask(task) {
-    setEditingTask(task);
+  const prioritySegments = useMemo(() => {
+    const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0 };
+    tasks.forEach((t) => {
+      if (counts[t.priority] !== undefined) counts[t.priority] += 1;
+    });
+    return [
+      { label: 'Critical', value: counts.CRITICAL, tone: 'critical' },
+      { label: 'High', value: counts.HIGH, tone: 'destructive' },
+      { label: 'Medium', value: counts.MEDIUM, tone: 'warning' },
+      { label: 'Low', value: counts.LOW, tone: 'success' },
+    ];
+  }, [tasks]);
+
+  const dueTimeline = useMemo(() => {
+    const now = Date.now();
+    return [...tasks]
+      .filter((t) => t.status !== 'RESOLVED')
+      .sort((a, b) => String(a.due_date || '9999').localeCompare(String(b.due_date || '9999')))
+      .slice(0, 6)
+      .map((t) => {
+        const overdue = t.due_date ? new Date(t.due_date).getTime() < now : false;
+        return {
+          id: t.id,
+          title: t.title,
+          subtitle: `Owner: ${t.assigned_owner || t.suggested_owner_dept || 'Unassigned'} · ${formatLabel(t.priority)}`,
+          dateLabel: t.due_date || 'No due date',
+          statusLabel: overdue ? 'Overdue' : formatLabel(t.status),
+          tone: overdue ? 'critical' : t.priority === 'HIGH' || t.priority === 'CRITICAL' ? 'destructive' : 'warning',
+        };
+      });
+  }, [tasks]);
+
+  function openTask(t) {
+    setEditingTask(t);
     setResolveResult(null);
     setEvidenceFile(null);
     setEditForm({
-      assigned_owner: task.assigned_owner || '',
-      priority: task.priority || 'MEDIUM',
-      due_date: task.due_date || '',
-      status: task.status || 'OPEN',
+      assigned_owner: t.assigned_owner || '',
+      priority: t.priority || 'MEDIUM',
+      due_date: t.due_date || '',
+      status: t.status || 'OPEN',
     });
   }
 
@@ -66,6 +99,7 @@ export function TasksPage({ user, navigate, pushToast }) {
         },
       });
       pushToast('Task updated.', 'success');
+      setEditingTask(null);
       tasksRes.refresh();
     } catch (err) {
       pushToast(err.message || 'Could not update task.', 'error');
@@ -76,64 +110,77 @@ export function TasksPage({ user, navigate, pushToast }) {
 
   async function handleResolveEvidence(e) {
     e.preventDefault();
-    if (!editingTask || !evidenceFile) {
-      pushToast('Choose an evidence file to upload.', 'error');
-      return;
-    }
+    if (!editingTask || !evidenceFile) return;
     setResolving(true);
     try {
       const fd = new FormData();
       fd.append('file', evidenceFile);
       fd.append('category', evidenceCategory);
-      const res = await apiRequest(`/api/tasks/${editingTask.id}/resolve-with-evidence`, {
+      const res = await apiRequest(`/api/tasks/${editingTask.id}/resolve-evidence`, {
         method: 'POST',
         body: fd,
         isForm: true,
       });
       setResolveResult(res);
-      setEditingTask((prev) => (prev ? { ...prev, status: 'RESOLVED' } : prev));
-      pushToast('Evidence uploaded and linked question reprocessed.', 'success');
+      pushToast('Uploaded evidence and re-verified the affected question.', 'success');
       tasksRes.refresh();
     } catch (err) {
-      pushToast(err.message || 'Failed to resolve task with evidence.', 'error');
+      pushToast(err.message || 'Could not resolve task.', 'error');
     } finally {
       setResolving(false);
     }
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-white">Remediation Tasks</h1>
-          <p className="text-xs text-slate-400">
-            Assign owners, set due dates, or resolve gaps by uploading new evidence (which re-runs verification).
-          </p>
+    <PageFrame
+      title="Tasks & Evidence Requests"
+      description={`${tasks.length} items shown · Assign owners, set deadlines, and upload evidence`}
+      icon={CheckSquareIcon}
+    >
+      {/* Charts Row */}
+      {tasks.length > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <DashboardCard title="Priority Distribution">
+            <RingProgress
+              size={112}
+              strokeWidth={12}
+              showLegend
+              centerLabel={`${tasks.length}`}
+              centerSub="Tasks"
+              segments={prioritySegments}
+              ariaLabel="Task priority breakdown donut chart"
+            />
+          </DashboardCard>
+          <DashboardCard title="Due-Date Horizon">
+            <TimelineChart
+              items={dueTimeline}
+              emptyTitle="No open tasks with deadlines"
+              emptyDescription="Assign due dates inside Manage Task to track upcoming or overdue evidence requests."
+            />
+          </DashboardCard>
         </div>
-        <Button variant="secondary" size="sm" onClick={tasksRes.refresh} loading={tasksRes.validating}>
-          Refresh
-        </Button>
-      </div>
+      )}
 
+      {/* Status Filter Pills */}
       <div className="flex flex-wrap gap-2">
-        {['OPEN', 'IN_PROGRESS', 'RESOLVED', 'ALL'].map((s) => (
+        {['ALL', 'OPEN', 'IN_PROGRESS', 'RESOLVED'].map((st) => (
           <button
-            key={s}
+            key={st}
             type="button"
-            onClick={() => setStatusFilter(s)}
-            className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer min-h-[44px] sm:min-h-[34px] ${
-              statusFilter === s
-                ? 'bg-blue-600 text-white'
-                : 'bg-slate-900 border border-slate-800 text-slate-300'
+            onClick={() => setStatusFilter(st)}
+            className={`px-3 py-1.5 rounded text-xs font-mono border cursor-pointer min-h-[44px] sm:min-h-[32px] ${
+              statusFilter === st
+                ? 'bg-primary border-primary text-primary-foreground'
+                : 'bg-background border-border text-muted-foreground hover:text-foreground'
             }`}
           >
-            {s === 'ALL' ? 'All Tasks' : formatLabel(s)}
+            {st === 'ALL' ? 'All Tasks' : formatLabel(st)}
           </button>
         ))}
       </div>
 
       {tasksRes.error && <ErrorPanel message={tasksRes.error} onRetry={tasksRes.refresh} />}
-      {tasksRes.loading && !tasks.length && <Skeleton rows={4} />}
+      {tasksRes.loading && !tasks.length && <Skeleton rows={5} />}
       {!tasksRes.loading && !tasks.length && (
         <EmptyState
           title="No tasks in this view"
@@ -141,12 +188,12 @@ export function TasksPage({ user, navigate, pushToast }) {
         />
       )}
 
-      {/* Mobile & Tablet cards (below lg so 768px never clips multi-column actions) */}
+      {/* Mobile & Tablet cards */}
       <div className="space-y-3 lg:hidden">
         {tasks.map((t) => (
-          <div key={t.id} className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+          <div key={t.id} className="bg-background border border-border rounded p-4 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-blue-400">
+              <span className="text-xs font-mono font-semibold text-primary">
                 {t.question_index ? `Q${t.question_index}` : t.task_type}
               </span>
               <div className="flex gap-1.5">
@@ -154,10 +201,9 @@ export function TasksPage({ user, navigate, pushToast }) {
                 <StatusChip status={t.status} />
               </div>
             </div>
-            <div className="text-sm font-medium text-white">{t.title}</div>
-            <div className="text-xs text-slate-400">
-              Owner: {t.assigned_owner || t.suggested_owner_dept || 'Unassigned'} · Due:{' '}
-              {t.due_date || '—'}
+            <div className="text-sm font-medium text-foreground">{t.title}</div>
+            <div className="text-xs font-mono text-muted-foreground">
+              Owner: {t.assigned_owner || t.suggested_owner_dept || 'Unassigned'} · Due: {t.due_date || '—'}
             </div>
             <div className="flex gap-2 pt-1">
               <Button size="sm" variant="secondary" onClick={() => openTask(t)}>
@@ -175,7 +221,7 @@ export function TasksPage({ user, navigate, pushToast }) {
                       );
                     }
                   }}
-                  className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                  className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs font-mono rounded font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
                 >
                   Question
                 </a>
@@ -187,9 +233,9 @@ export function TasksPage({ user, navigate, pushToast }) {
 
       {/* Desktop table */}
       {tasks.length > 0 && (
-        <div className="hidden lg:block bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto">
+        <div className="hidden lg:block bg-background border border-border rounded-lg overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="bg-slate-950/70 text-xs uppercase text-slate-400 border-b border-slate-800">
+            <thead className="bg-accent text-xs font-mono uppercase text-muted-foreground border-b border-border">
               <tr>
                 <th className="px-4 py-3">Task</th>
                 <th className="px-4 py-3">Priority</th>
@@ -198,24 +244,20 @@ export function TasksPage({ user, navigate, pushToast }) {
                 <th className="px-4 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800">
+            <tbody className="divide-y divide-border">
               {tasks.map((t) => (
-                <tr key={t.id} className="hover:bg-slate-800/40">
+                <tr key={t.id} className="hover:bg-accent/50">
                   <td className="px-4 py-3">
-                    <div className="font-medium text-white">{t.title}</div>
-                    <div className="text-xs text-slate-400 line-clamp-1">
+                    <div className="font-medium text-foreground">{t.title}</div>
+                    <div className="text-xs text-muted-foreground line-clamp-1">
                       {t.question_index ? `Q${t.question_index}: ${t.question_text}` : t.missing_evidence}
                     </div>
                   </td>
-                  <td className="px-4 py-3">
-                    <StatusChip status={t.priority} />
-                  </td>
-                  <td className="px-4 py-3">
-                    <StatusChip status={t.status} />
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-300">
+                  <td className="px-4 py-3"><StatusChip status={t.priority} /></td>
+                  <td className="px-4 py-3"><StatusChip status={t.status} /></td>
+                  <td className="px-4 py-3 text-xs font-mono text-foreground/85">
                     <div>{t.assigned_owner || t.suggested_owner_dept || 'Unassigned'}</div>
-                    <div className="text-slate-500">{t.due_date || 'No due date'}</div>
+                    <div className="text-muted-foreground">{t.due_date || 'No due date'}</div>
                   </td>
                   <td className="px-4 py-3 text-right whitespace-nowrap space-x-2">
                     <Button size="sm" variant="secondary" onClick={() => openTask(t)}>
@@ -233,7 +275,7 @@ export function TasksPage({ user, navigate, pushToast }) {
                             );
                           }
                         }}
-                        className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                        className="inline-flex items-center justify-center min-h-[34px] px-3 py-1.5 text-xs font-mono rounded font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
                       >
                         Review
                       </a>
@@ -247,25 +289,20 @@ export function TasksPage({ user, navigate, pushToast }) {
       )}
 
       {/* Task Assignment & Evidence Resolution Drawer */}
-      <Drawer
-        open={Boolean(editingTask)}
-        onClose={() => setEditingTask(null)}
-        title="Manage Task"
-        side="right"
-      >
+      <Drawer open={Boolean(editingTask)} onClose={() => setEditingTask(null)} title="Manage Task" side="right">
         {editingTask && (
           <div className="space-y-6 text-xs">
             <div className="space-y-1">
-              <div className="text-sm font-semibold text-white">{editingTask.title}</div>
+              <div className="text-sm font-semibold text-foreground">{editingTask.title}</div>
               {editingTask.missing_evidence && (
-                <div className="text-slate-300">{editingTask.missing_evidence}</div>
+                <div className="text-muted-foreground">{editingTask.missing_evidence}</div>
               )}
             </div>
 
-            <form onSubmit={saveTaskUpdate} className="space-y-3 border-t border-slate-800 pt-4">
-              <div className="font-semibold uppercase text-slate-400">Assignment & Priority</div>
+            <form onSubmit={saveTaskUpdate} className="space-y-3 border-t border-border pt-4">
+              <div className="font-mono font-semibold uppercase text-muted-foreground">Assignment &amp; Priority</div>
               <div>
-                <label className="block text-slate-300 mb-1" htmlFor="task-owner">
+                <label className="block font-mono text-muted-foreground mb-1" htmlFor="task-owner">
                   Assigned Owner
                 </label>
                 <input
@@ -274,60 +311,48 @@ export function TasksPage({ user, navigate, pushToast }) {
                   value={editForm.assigned_owner}
                   onChange={(e) => setEditForm((f) => ({ ...f, assigned_owner: e.target.value }))}
                   placeholder={editingTask.suggested_owner_dept || 'Owner name or email'}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white"
+                  className="w-full rounded bg-muted border border-border px-3 py-2 text-foreground"
                 />
                 <datalist id="org-user-emails">
-                  {users.map((u) => (
-                    <option key={u.id} value={u.name} />
-                  ))}
+                  {users.map((u) => <option key={u.id} value={u.name} />)}
                 </datalist>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-slate-300 mb-1" htmlFor="task-prio">
-                    Priority
-                  </label>
+                  <label className="block font-mono text-muted-foreground mb-1" htmlFor="task-prio">Priority</label>
                   <select
                     id="task-prio"
                     value={editForm.priority}
                     onChange={(e) => setEditForm((f) => ({ ...f, priority: e.target.value }))}
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-white"
+                    className="w-full rounded bg-muted border border-border px-2.5 py-2 text-foreground"
                   >
                     {['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].map((p) => (
-                      <option key={p} value={p}>
-                        {formatLabel(p)}
-                      </option>
+                      <option key={p} value={p}>{formatLabel(p)}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-slate-300 mb-1" htmlFor="task-status">
-                    Status
-                  </label>
+                  <label className="block font-mono text-muted-foreground mb-1" htmlFor="task-status">Status</label>
                   <select
                     id="task-status"
                     value={editForm.status}
                     onChange={(e) => setEditForm((f) => ({ ...f, status: e.target.value }))}
-                    className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-white"
+                    className="w-full rounded bg-muted border border-border px-2.5 py-2 text-foreground"
                   >
                     {['OPEN', 'IN_PROGRESS', 'RESOLVED'].map((s) => (
-                      <option key={s} value={s}>
-                        {formatLabel(s)}
-                      </option>
+                      <option key={s} value={s}>{formatLabel(s)}</option>
                     ))}
                   </select>
                 </div>
               </div>
               <div>
-                <label className="block text-slate-300 mb-1" htmlFor="task-due">
-                  Due Date
-                </label>
+                <label className="block font-mono text-muted-foreground mb-1" htmlFor="task-due">Due Date</label>
                 <input
                   id="task-due"
                   type="date"
                   value={editForm.due_date}
                   onChange={(e) => setEditForm((f) => ({ ...f, due_date: e.target.value }))}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white"
+                  className="w-full rounded bg-muted border border-border px-3 py-2 text-foreground"
                 />
               </div>
               <Button type="submit" size="sm" loading={savingEdit} className="w-full">
@@ -336,45 +361,43 @@ export function TasksPage({ user, navigate, pushToast }) {
             </form>
 
             {editingTask.status !== 'RESOLVED' && (
-              <form onSubmit={handleResolveEvidence} className="space-y-3 border-t border-slate-800 pt-4">
-                <div className="font-semibold uppercase text-slate-400">
+              <form onSubmit={handleResolveEvidence} className="space-y-3 border-t border-border pt-4">
+                <div className="font-mono font-semibold uppercase text-muted-foreground">
                   Resolve by Uploading Evidence
                 </div>
-                <p className="text-slate-400">
+                <p className="text-muted-foreground">
                   Indexes the new evidence document and immediately re-verifies the linked question.
                 </p>
                 <input
                   type="file"
                   accept=".txt,.pdf,.docx,.csv"
                   onChange={(e) => setEvidenceFile(e.target.files?.[0] || null)}
-                  className="block w-full text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-100"
+                  className="block w-full text-foreground file:mr-3 file:py-1.5 file:px-3 file:rounded file:border file:border-border file:bg-secondary file:text-foreground"
                 />
                 <select
                   value={evidenceCategory}
                   onChange={(e) => setEvidenceCategory(e.target.value)}
-                  className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white"
+                  className="w-full rounded bg-muted border border-border px-3 py-2 text-foreground"
                 >
                   {['security', 'privacy', 'infrastructure', 'compliance', 'sla', 'general'].map((c) => (
-                    <option key={c} value={c}>
-                      {formatLabel(c)}
-                    </option>
+                    <option key={c} value={c}>{formatLabel(c)}</option>
                   ))}
                 </select>
                 <Button type="submit" size="sm" variant="success" loading={resolving} disabled={!evidenceFile} className="w-full">
-                  Upload Evidence & Re-Verify
+                  Upload Evidence &amp; Re-Verify
                 </Button>
               </form>
             )}
 
             {resolveResult && (
-              <div className="bg-emerald-950/50 border border-emerald-800 rounded-lg p-3 space-y-2">
-                <div className="font-semibold text-emerald-200">Resolved & Re-verified</div>
+              <div className="bg-success/15 border border-success/50 rounded p-3 space-y-2">
+                <div className="font-mono font-semibold text-success">Resolved &amp; Re-verified</div>
                 {resolveResult.reprocessed_answer_id && (
                   <a
                     href={`#/review/${resolveResult.reprocessed_answer_id}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs rounded-lg font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition-colors"
+                    className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 text-xs font-mono rounded font-medium bg-secondary hover:bg-secondary/80 text-foreground border border-border transition-colors"
                   >
                     Inspect Updated Answer
                   </a>
@@ -384,6 +407,8 @@ export function TasksPage({ user, navigate, pushToast }) {
           </div>
         )}
       </Drawer>
-    </div>
+    </PageFrame>
   );
 }
+
+export default TasksPage;
