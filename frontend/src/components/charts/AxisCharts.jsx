@@ -135,10 +135,22 @@ export const AreaChart = React.memo(function AreaChart({
                     onBlur={() => setHoverIdx(null)}
                     className="cursor-pointer outline-none"
                   />
-                  {hoverIdx === idx &&
-                    paths.map((p) => (
-                      <circle key={p.key} cx={x} cy={p.pts[idx].y} r="4" fill={p.color} stroke="var(--color-background)" strokeWidth="1.5" />
-                    ))}
+                  {paths.map((p) => {
+                    const isHover = hoverIdx === idx;
+                    if (!isHover && data.length > 16) return null;
+                    return (
+                      <circle
+                        key={p.key}
+                        cx={x}
+                        cy={p.pts[idx].y}
+                        r={isHover ? 4.5 : 3}
+                        fill={p.color}
+                        stroke="var(--color-background)"
+                        strokeWidth="1.5"
+                        className="pointer-events-none"
+                      />
+                    );
+                  })}
                 </g>
               );
             })}

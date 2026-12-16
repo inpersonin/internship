@@ -57,10 +57,22 @@ export default function DashboardPage({ user, navigate, pushToast }) {
     (signal) => apiRequest('/api/analytics/overview', { signal })
   );
 
-  // Fallback document freshness query if analytics endpoint returns 404
+  // Fallback queries if /api/analytics/overview returns 404 before backend deploy
   const docsFallbackRes = useResource(
     'documents',
     (signal) => apiRequest('/api/documents', { signal }),
+    { enabled: Boolean(isAdmin && analyticsRes.error) }
+  );
+
+  const auditFallbackRes = useResource(
+    `audit-fallback:${user?.org_id}`,
+    (signal) => apiRequest('/api/audit-log?limit=100&offset=0', { signal }),
+    { enabled: Boolean(isAdmin && analyticsRes.error) }
+  );
+
+  const commFallbackRes = useResource(
+    `commitments-fallback:${user?.org_id}`,
+    (signal) => apiRequest('/api/commitments?limit=100&offset=0', { signal }),
     { enabled: Boolean(isAdmin && analyticsRes.error) }
   );
 
@@ -135,14 +147,41 @@ export default function DashboardPage({ user, navigate, pushToast }) {
   }, [analytics]);
 
   const dailySeries = useMemo(() => {
-    const rows = analytics?.approvals_daily || [];
-    const sliced = activityPeriod === 'week' ? rows.slice(-7) : rows.slice(-30);
-    return sliced.map((r) => ({
-      label: String(r.day || '').slice(5),
-      approvals: Number(r.approvals || 0),
-      rejections: Number(r.rejections || 0),
-    }));
-  }, [analytics, activityPeriod]);
+    let rows = analytics?.approvals_daily;
+    if (!Array.isArray(rows) && Array.isArray(auditFallbackRes.data?.items)) {
+      const byDay = {};
+      auditFallbackRes.data.items.forEach((ev) => {
+        const act = String(ev.action || '').toUpperCase();
+        const isAppr = act === 'APPROVED' || act === 'APPROVED_WITH_OVERRIDE' || act === 'HUMAN_APPROVED';
+        const isRej = act === 'REJECTED' || act === 'HUMAN_REJECTED';
+        if (!isAppr && !isRej) return;
+        const day = String(ev.created_at || '').slice(0, 10);
+        if (!day) return;
+        if (!byDay[day]) byDay[day] = { day, approvals: 0, rejections: 0 };
+        if (isAppr) byDay[day].approvals += 1;
+        if (isRej) byDay[day].rejections += 1;
+      });
+      rows = Object.values(byDay).sort((a, b) => a.day.localeCompare(b.day));
+    }
+    if (!Array.isArray(rows) || rows.length === 0) return [];
+
+    // Fill real quiet days with 0 across the 7D / 30D window when activity exists so the curve plots cleanly
+    const daysCount = activityPeriod === 'week' ? 7 : 30;
+    const mapByDay = new Map(rows.map((r) => [String(r.day || '').slice(0, 10), r]));
+    const today = new Date();
+    const filled = [];
+    for (let i = daysCount - 1; i >= 0; i--) {
+      const d = new Date(today.getTime() - i * 86400000);
+      const iso = d.toISOString().slice(0, 10);
+      const hit = mapByDay.get(iso);
+      filled.push({
+        label: iso.slice(5),
+        approvals: Number(hit?.approvals || 0),
+        rejections: Number(hit?.rejections || 0),
+      });
+    }
+    return filled;
+  }, [analytics, auditFallbackRes.data, activityPeriod]);
 
   const freshnessItems = useMemo(() => {
     const docs = analytics?.document_freshness || (Array.isArray(docsFallbackRes.data) ? docsFallbackRes.data : []);
@@ -175,15 +214,25 @@ export default function DashboardPage({ user, navigate, pushToast }) {
     });
   }, [analytics, docsFallbackRes.data]);
 
-  const commitmentsChartData = useMemo(
-    () =>
-      (analytics?.commitments_by_type || []).map((c) => ({
+  const commitmentsChartData = useMemo(() => {
+    if (Array.isArray(analytics?.commitments_by_type)) {
+      return analytics.commitments_by_type.map((c) => ({
         label: formatLabel(c.commitment_type),
         value: Number(c.count || 0),
         tone: 'warning',
-      })),
-    [analytics]
-  );
+      }));
+    }
+    const items = commFallbackRes.data?.items || [];
+    if (!items.length) return [];
+    const counts = {};
+    items.forEach((c) => {
+      const k = c.commitment_type || c.commitment_details?.commitment_type || 'OTHER';
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    return Object.entries(counts)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => ({ label: formatLabel(k), value: v, tone: 'warning' }));
+  }, [analytics, commFallbackRes.data]);
 
   const evalSource = analytics?.evaluation || evalFallback;
   const evalComparisonData = useMemo(() => {
@@ -422,6 +471,10 @@ export default function DashboardPage({ user, navigate, pushToast }) {
             onClick={() => {
               refresh();
               analyticsRes.refresh();
+              if (analyticsRes.error) {
+                auditFallbackRes.refresh();
+                commFallbackRes.refresh();
+              }
             }}
           >
             <RefreshIcon className="size-3.5" />
@@ -461,7 +514,7 @@ export default function DashboardPage({ user, navigate, pushToast }) {
             ]}
             activePeriod={activityPeriod}
             onPeriodChange={setActivityPeriod}
-            loading={analyticsRes.loading && !analytics}
+            loading={(analyticsRes.loading && !analytics) || (Boolean(analyticsRes.error) && auditFallbackRes.loading)}
             emptyTitle="No recorded approval decisions in the last 30 days"
             emptyDescription="Approve or reject questions in the Review Queue to plot daily verification velocity."
           />
@@ -473,7 +526,7 @@ export default function DashboardPage({ user, navigate, pushToast }) {
               data={commitmentsChartData}
               series={[{ key: 'value', label: 'Flags', tone: 'warning' }]}
               orientation="horizontal"
-              loading={analyticsRes.loading && !analytics}
+              loading={(analyticsRes.loading && !analytics) || (Boolean(analyticsRes.error) && commFallbackRes.loading)}
               emptyTitle="No commitment flags recorded"
               emptyDescription="Commitment firewall findings by category (SLA, Legal, Security) appear here."
             />

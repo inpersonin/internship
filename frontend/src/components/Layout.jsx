@@ -421,7 +421,7 @@ export default function Layout({
   const dashSnapRes = useResource(
     user ? `dashboard:${user.org_id}` : null,
     (signal) => apiRequest('/api/dashboard', { signal }),
-    { enabled: false }
+    { enabled: Boolean(user && (!isAdmin || railDrawerOpen)), staleTimeMs: 15000 }
   );
 
   const isAdmin = user?.role === 'admin';
