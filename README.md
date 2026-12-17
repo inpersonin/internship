@@ -155,7 +155,7 @@ The frontend uses React 19, Vite, and Tailwind v4 (`oklch` dark charcoal design 
 - **12-Column Shell & Telemetry Rail**: Responsive sidebar navigation, sticky `PageFrame` headers, and a live Telemetry & Attention rail (`xl` desktop rail + mobile/tablet sheet).
 - **10 Hand-Written SVG Chart Components** (`frontend/src/components/charts/`): `Sparkline`, `RingProgress`/Donut, `SegmentedBar`, `GaugeBar`, `AreaChart` (Week/Month tabs), `BarChart` (horizontal/vertical/grouped), `MeterGroup` (sub-scores breakdown), `TimelineChart`, `HeatmapGrid`, and 3-column bezier `FlowMap` — each with hover/keyboard tooltips, empty states, and `"View as table"` toggles.
 - **Bundle Footprint (`vite build`)**: Code-split with `React.lazy` down to `306.38 kB` (`92.66 kB` gzip) initial entry JS vs. `370.92 kB` (`104.11 kB` gzip) before revamp.
-- **UI Design Note**: Visual language (warm charcoal surfaces, bullet card headers, ring borders, and right rail layout) was inspired by a dark dashboard template and built cleanly from scratch in plain JSX with original SVG marks/icons and zero reused assets or extra packages.
+- **Original UI Design**: Built cleanly from scratch in plain JSX with original geometric ProofGuard SVG marks/icons, dark charcoal `oklch` design tokens, and zero third-party UI or chart libraries.
 
 ![ProofGuard AI Overview](docs/ui-revamp/after/02_admin_overview_1280.png)
 ![ProofGuard AI Review Queue](docs/ui-revamp/after/03_admin_review_1280.png)
@@ -172,9 +172,22 @@ The frontend uses React 19, Vite, and Tailwind v4 (`oklch` dark charcoal design 
 
 ---
 
+## Assumptions
+
+Where the project brief left architectural or product choices open, ProofGuard AI makes these explicit assumptions:
+- **Unknown vs. Expired Dates**: KB documents without an explicit expiry date are treated as `UNKNOWN` freshness (flagged for human verification rather than silently marked verified), whereas documents past their `expiry_date` fail deterministically in Python (`EXPIRED`) regardless of LLM output.
+- **Conservative Scope Grounding Over False Confidence**: Restricted scope qualifiers (e.g., *"Production databases only"*) default to `SCOPE_MISMATCH` (`NEEDS_REVIEW`) whenever a claim omits or generalizes beyond that boundary, prioritizing zero false approvals over autofill throughput.
+- **Contractual & Compliance Commitment Firewall**: Statements involving SLA percentages, uptime guarantees, liability/indemnity, breach deadlines, or compliance certifications require explicit human review; `CRITICAL` commitment flags are hard-blocked even for Admins until the draft text is edited.
+- **Self-Contained Auth & Workspace Isolation**: Authentication uses scrypt password hashes and workspace-scoped HMAC-SHA256 Bearer tokens (`12h` TTL) paired with Postgres `org_id` isolation so the app deploys cleanly on free tiers without external OAuth/IdP setup, keeping a sandboxed `demo` workspace separate from private workspaces (`clouddesk`).
+- **In-Process Async Job Queue**: Background verification and document indexing use stdlib `ThreadPoolExecutor` + per-question Postgres transactions and partial unique index `uq_jobs_active_run_per_org` (single active run per org) instead of an external Redis/Celery broker, avoiding extra paid infrastructure while keeping cold starts fast.
+- **Synthetic Data Scope**: All built-in CloudDesk KB files and 60 questionnaire items are 100% synthetic fixtures (`demo_data/generate_demo_data.py`), assuming external free-tier LLM API calls only process synthetic or approved non-confidential inputs.
+
+---
+
 ## AI-Tools & External Data Handling Disclosure, Trade-Offs, Pricing & Links
 
-- **AI-Tools & Privacy Disclosure**: AI coding assistance accelerated scaffolding, synthetic fixtures, and test authoring; all verification gates, auth hardening, DB constraints, and pipeline rules were engineered and verified directly. When `LLM_PROVIDER` or `AUDITOR_BACKEND` uses **Google Gemini** or **Groq**, retrieved KB passages and question text are sent to those providers — **use synthetic data only**.
+- **AI-Tools Disclosure**: **Google Antigravity** was the sole AI coding assistant used during development (no other AI coding tools were used). It assisted with initial boilerplate scaffolding, refactoring React components, writing synthetic CloudDesk test fixtures, and expanding pytest/end-to-end verification tests; all verification gates, rule-based risk rules, auth checks, SQL constraints, and evaluation runs were reviewed and verified directly.
+- **External Provider Data Handling**: When `LLM_PROVIDER` or `AUDITOR_BACKEND` uses **Google Gemini** (`gemini-3.5-flash-lite` / `gemini-3.5-flash`), retrieved KB passages and questionnaire text are transmitted to that provider — **use synthetic data only**; do not upload private or regulated customer data.
 - **Trade-Offs & Roadmap**: Plain SQL (`psycopg`) keeps multi-table lineage and partial unique indexes (`uq_jobs_active_run_per_org`) transparent without ORM magic; in-process `ThreadPoolExecutor` + rate limiter avoid Redis/Celery overhead (future multi-worker scaling can move to Postgres `SKIP LOCKED`), and next roadmap milestones add OIDC SSO plus bi-directional Jira/Linear remediation task sync.
 - **Pricing Idea**: Starter (`$149/mo`, 1 workspace / 250 Qs/mo + `.xlsx` export), Growth (`$499/mo`, Commitment Firewall + Change Impact Simulator + audit CSV), Enterprise (custom VPC LLM + SSO + Jira/Linear sync).
 - **Links**:

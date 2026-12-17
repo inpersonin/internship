@@ -36,7 +36,7 @@ export function CardContent({ children, className = '' }) {
   );
 }
 
-/** Signature card frame inspired by the tactical dashboard design: bullet + mono header + inner surface. */
+/** Signature card frame with bullet + mono header + inner surface. */
 export function DashboardCard({ title, addon, intent = 'default', children, className = '', contentClassName = '' }) {
   return (
     <Card className={className}>

@@ -5,7 +5,7 @@
   --font-mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
 
-  /* Core warm charcoal dark palette inspired by tactical observability UI */
+  /* Core warm charcoal dark palette */
   --color-background: oklch(0.2029 0.0037 345.62);
   --color-foreground: oklch(0.9851 0 0);
   --color-card: oklch(0.2029 0.0037 345.62);

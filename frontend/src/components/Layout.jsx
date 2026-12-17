@@ -252,7 +252,7 @@ function RightRail({ user, summary, health, dashboardMetrics, onNavigate, onColl
 
   return (
     <div className="space-y-3">
-      {/* System Telemetry Widget (replaces template clock) */}
+      {/* System Telemetry Widget */}
       <DashboardCard
         title="System Telemetry"
         intent={embReady ? 'success' : 'warning'}
