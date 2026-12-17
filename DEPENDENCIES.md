@@ -25,7 +25,7 @@ Every runtime dependency is documented honestly with its purpose, origin, and si
 
 ## Frontend (Plain JavaScript — No TypeScript, No Router/State/Chart Libraries)
 
-> **UI Revamp Note**: **No new dependencies were added.** All charts (`src/components/charts/`), icons (`src/components/ui/icons.jsx`), count-up hooks, tabs, tooltips, drawers, and focus-trapped dialogs are hand-written in plain JavaScript + CSS + inline SVG. Open-license fonts (`Chakra Petch` OFL-1.1, `Roboto Mono` Apache-2.0, `Inter` OFL-1.1) are self-hosted in `frontend/public/fonts/` alongside their license files.
+> **Zero External UI/Chart Packages**: All charts (`src/components/charts/`), icons (`src/components/ui/icons.jsx`), count-up hooks, tabs, tooltips, drawers, and focus-trapped dialogs are hand-written in plain JavaScript + CSS + inline SVG. Open-license fonts (`Chakra Petch` OFL-1.1, `Roboto Mono` Apache-2.0, `Inter` OFL-1.1) are self-hosted in `frontend/public/fonts/` alongside their license files.
 
 | Package | Why It Is Needed | Simplest Alternative | Status / Reason |
 |---|---|---|---|
@@ -39,4 +39,3 @@ Every runtime dependency is documented honestly with its purpose, origin, and si
 |---|---|---|---|
 | `transformers` / `torch` | Pulled by `sentence-transformers`; used optionally if `AUDITOR_BACKEND=local_qwen` | Default Gemini API auditor | Core stack (optional flag) |
 | `fpdf2` | Used only inside `demo_data/generate_demo_data.py` to build synthetic PDF fixtures | Hand-crafted `.txt`/`.docx` fixtures | Dev fixture generator only |
-| `playwright` (ephemeral check / dev) | Used locally to verify real `document.documentElement.scrollWidth <= clientWidth` across breakpoints when sandboxed browser `page.evaluate` is disabled | Manual DevTools viewport checks | Ephemeral local QA only (not in `package.json`) |

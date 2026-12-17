@@ -74,7 +74,7 @@ cd backend && pip install -r requirements.txt && uvicorn app.main:app --reload -
 cd frontend && npm install && npm run dev
 ```
 
-### Tests, End-to-End Smoke Check & Clean Submission ZIP
+### Tests & End-to-End Smoke Check
 
 ```bash
 # Run all 40 unit & workflow tests (offline deterministic mock mode)
@@ -82,10 +82,6 @@ cd backend && pytest tests -v
 
 # Run end-to-end API smoke check (login, RBAC 403, async KB & Q run, edit, approve, .xlsx export)
 python backend/smoke_e2e.py https://inpersonin-internship.hf.space --cleanup
-
-# Build a clean submission ZIP strictly from git HEAD (never includes .env*, .neon, node_modules, storage)
-python scripts/make_submission_zip.py
-# Or directly: git archive --format=zip --output=../proofguard-ai-submission.zip HEAD
 ```
 
 ---
@@ -154,11 +150,11 @@ Re-verified against official platform documentation (`2026-12-15`):
 The frontend uses React 19, Vite, and Tailwind v4 (`oklch` dark charcoal design tokens, self-hosted `Chakra Petch`, `Roboto Mono`, and `Inter` `.woff2` fonts in `frontend/public/fonts/` with OFL/Apache licenses), with **zero added runtime dependencies**:
 - **12-Column Shell & Telemetry Rail**: Responsive sidebar navigation, sticky `PageFrame` headers, and a live Telemetry & Attention rail (`xl` desktop rail + mobile/tablet sheet).
 - **10 Hand-Written SVG Chart Components** (`frontend/src/components/charts/`): `Sparkline`, `RingProgress`/Donut, `SegmentedBar`, `GaugeBar`, `AreaChart` (Week/Month tabs), `BarChart` (horizontal/vertical/grouped), `MeterGroup` (sub-scores breakdown), `TimelineChart`, `HeatmapGrid`, and 3-column bezier `FlowMap` — each with hover/keyboard tooltips, empty states, and `"View as table"` toggles.
-- **Bundle Footprint (`vite build`)**: Code-split with `React.lazy` down to `314.76 kB` (`94.92 kB` gzip) initial entry JS vs. `370.92 kB` (`104.11 kB` gzip) previously.
+- **Bundle Footprint (`vite build`)**: Code-split with `React.lazy` with `314.76 kB` (`94.92 kB` gzip) initial entry JS.
 - **Original UI Design**: Built cleanly from scratch in plain JSX with original geometric ProofGuard SVG marks/icons, dark charcoal `oklch` design tokens, and zero third-party UI or chart libraries.
 
-![ProofGuard AI Overview](docs/ui-revamp/after/02_admin_overview_1280.png)
-![ProofGuard AI Review Queue](docs/ui-revamp/after/03_admin_review_1280.png)
+![ProofGuard AI Overview](docs/overview.png)
+![ProofGuard AI Review Queue](docs/review.png)
 
 ---
 
@@ -184,4 +180,3 @@ Where the project brief left architectural or product choices open, ProofGuard A
   - **GitHub Repository**: <https://github.com/inpersonin/internship>
   - **Live Demo Frontend (Primary — Vercel)**: <https://proofguard-ai.vercel.app>
   - **Backend API Health**: <https://inpersonin-internship.hf.space/api/health>
-  - **Demo Walkthrough Script**: [DEMO_SCRIPT.md](DEMO_SCRIPT.md)
