@@ -154,21 +154,11 @@ Re-verified against official platform documentation (`2026-12-15`):
 The frontend uses React 19, Vite, and Tailwind v4 (`oklch` dark charcoal design tokens, self-hosted `Chakra Petch`, `Roboto Mono`, and `Inter` `.woff2` fonts in `frontend/public/fonts/` with OFL/Apache licenses), with **zero added runtime dependencies**:
 - **12-Column Shell & Telemetry Rail**: Responsive sidebar navigation, sticky `PageFrame` headers, and a live Telemetry & Attention rail (`xl` desktop rail + mobile/tablet sheet).
 - **10 Hand-Written SVG Chart Components** (`frontend/src/components/charts/`): `Sparkline`, `RingProgress`/Donut, `SegmentedBar`, `GaugeBar`, `AreaChart` (Week/Month tabs), `BarChart` (horizontal/vertical/grouped), `MeterGroup` (sub-scores breakdown), `TimelineChart`, `HeatmapGrid`, and 3-column bezier `FlowMap` — each with hover/keyboard tooltips, empty states, and `"View as table"` toggles.
-- **Bundle Footprint (`vite build`)**: Code-split with `React.lazy` down to `306.38 kB` (`92.66 kB` gzip) initial entry JS vs. `370.92 kB` (`104.11 kB` gzip) before revamp.
+- **Bundle Footprint (`vite build`)**: Code-split with `React.lazy` down to `314.76 kB` (`94.92 kB` gzip) initial entry JS vs. `370.92 kB` (`104.11 kB` gzip) previously.
 - **Original UI Design**: Built cleanly from scratch in plain JSX with original geometric ProofGuard SVG marks/icons, dark charcoal `oklch` design tokens, and zero third-party UI or chart libraries.
 
 ![ProofGuard AI Overview](docs/ui-revamp/after/02_admin_overview_1280.png)
 ![ProofGuard AI Review Queue](docs/ui-revamp/after/03_admin_review_1280.png)
-
----
-
-## Rotate Secrets Before Submission
-
-`.env`, `.env.local`, and `.neon` are gitignored and verified absent from all git commits (`git log --all` + `git grep`). Before final submission, rotate any local/Space credentials:
-1. **`DATABASE_URL` / `DATABASE_URL_UNPOOLED`**: Rotate password / role in Neon Console -> update Space Secrets & `.env.local`.
-2. **Gemini API Keys (`GENERATOR_API_KEY`, `AUDITOR_API_KEY`)**: Revoke & regenerate in Google AI Studio -> update Space Secrets & `.env.local`.
-3. **`AUTH_SECRET`**: Generate fresh `openssl rand -hex 32` -> update Space Secrets & `.env.local`.
-4. **`SEED_ADMIN_PASSWORD` / `SEED_REVIEWER_PASSWORD`**: Update Space Secrets & rotate private `clouddesk` passwords in Postgres (leave public `demo` sandbox accounts unchanged).
 
 ---
 
@@ -194,4 +184,4 @@ Where the project brief left architectural or product choices open, ProofGuard A
   - **GitHub Repository**: <https://github.com/inpersonin/internship>
   - **Live Demo Frontend (Primary — Vercel)**: <https://proofguard-ai.vercel.app>
   - **Backend API Health**: <https://inpersonin-internship.hf.space/api/health>
-  - **3-Minute Demo Video**: *(Add unlisted YouTube / Loom link after recording `DEMO_SCRIPT.md`)*
+  - **Demo Walkthrough Script**: [DEMO_SCRIPT.md](DEMO_SCRIPT.md)
